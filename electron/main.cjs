@@ -20,7 +20,7 @@ function createWindow() {
   });
 
   const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
-  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
+  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
 
   if (isDev) {
     mainWindow.loadURL(devUrl).catch(() => {
