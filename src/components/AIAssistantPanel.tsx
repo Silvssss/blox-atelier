@@ -35,6 +35,7 @@ import {
   migrateSavedAIConfig,
   mirrorRegionsForBackView,
   NormRect,
+  projectOrthographicR6SheetToUV,
   sampleCharacterBodyColor,
   StylizedAnatomyOptions,
 } from '../engine/aiClothingEngine';
@@ -187,6 +188,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     origRect: NormRect;
   } | null>(null);
 
+  const [blockyR6Fit, setBlockyR6Fit] = useState(true);
+  const [skinCutout, setSkinCutout] = useState(true);
+  const [skinTolerance, setSkinTolerance] = useState(40);
+  const [polish2D, setPolish2D] = useState(true);
   const [removeBg, setRemoveBg] = useState(true);
   const [bgTolerance, setBgTolerance] = useState(22);
   const [autoWrapSides, setAutoWrapSides] = useState(true);
@@ -198,6 +203,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [calibratingVision, setCalibratingVision] = useState(false);
   const [generatingImgAI, setGeneratingImgAI] = useState(false);
   const [extraImgPrompt, setExtraImgPrompt] = useState('');
+  const [aiR6PreviewUrl, setAiR6PreviewUrl] = useState<string | null>(null);
 
   // --- STYLIZED BODY & ANATOMY OPTIONS ---
   const [anatomyOpts, setAnatomyOpts] = useState<StylizedAnatomyOptions>({
@@ -672,12 +678,16 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
         backRegions: backImg ? backRegions : null,
+        blockyR6Fit,
+        skinCutout,
+        skinTolerance,
+        polish2D,
       }
     );
     onApplyAdaptedGarment(
       garment,
       adapted.canvas,
-      `3D→2D · ${frontName.replace(/\.[^.]+$/, '') || 'Modelo'}`,
+      `R6 2D · ${frontName.replace(/\.[^.]+$/, '') || 'Modelo'}`,
       {
         addShading: addAutoShading,
         anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
@@ -725,6 +735,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
         backRegions: shirtBackRegions,
+        blockyR6Fit,
+        skinCutout,
+        skinTolerance,
+        polish2D,
       }
     );
 
@@ -743,19 +757,50 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
         backRegions: pantsBackRegions,
+        blockyR6Fit,
+        skinCutout,
+        skinTolerance,
+        polish2D,
       }
     );
 
     onApplyFullOutfitAdaptation({
       shirtCanvas: shirtAdapted.canvas,
       pantsCanvas: pantsAdapted.canvas,
-      label: `3D→2D · ${frontName.replace(/\.[^.]+$/, '') || 'Modelo'}`,
+      label: `R6 2D · ${frontName.replace(/\.[^.]+$/, '') || 'Modelo'}`,
       addShading: addAutoShading,
       anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
       dominantColor: shirtAdapted.dominantColor,
       accentColor: shirtAdapted.accentColor,
       syncSkinColor: syncSkinToAvatar ? anatomyOpts.bodyColor : undefined,
     });
+  };
+
+  const applyOrthographicR6Url = (imgUrl: string, label: string) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const projected = projectOrthographicR6SheetToUV(img, {
+        bodyColor: anatomyOpts.bodyColor,
+        skinCutout,
+        polish2D,
+      });
+      onApplyFullOutfitAdaptation({
+        shirtCanvas: projected.shirtCanvas,
+        pantsCanvas: projected.pantsCanvas,
+        label,
+        addShading: addAutoShading,
+        anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
+        dominantColor: projected.dominantColor,
+        accentColor: projected.accentColor,
+        syncSkinColor: syncSkinToAvatar ? anatomyOpts.bodyColor : undefined,
+      });
+      onNotify(`${label}: Redibujo R6 2D convertido a Camisa y Pantalón 585×559`);
+    };
+    img.onerror = () => {
+      onApplyGeneratedTextureUrl(imgUrl, label);
+    };
+    img.src = imgUrl;
   };
 
   const handleGenerateImageDirectlyWithAI = async () => {
@@ -771,10 +816,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         frontDataUrl,
         backDataUrl
       );
-      onApplyGeneratedTextureUrl(imgUrl, `IA Imagen (${activeProviderMeta.shortLabel})`);
-      if (syncSkinToAvatar) onSyncSkinColor(anatomyOpts.bodyColor);
+      setAiR6PreviewUrl(imgUrl);
+      applyOrthographicR6Url(imgUrl, `Redibujo R6 IA (${activeProviderMeta.shortLabel})`);
     } catch (err: any) {
-      setAiError(err?.message || 'Error al generar textura con IA');
+      setAiError(err?.message || 'Error al redibujar el traje en R6 con IA');
     } finally {
       setGeneratingImgAI(false);
     }
@@ -1263,7 +1308,47 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 />
               </div>
 
-              {/* Adaptation Toggles */}
+              {/* R6 Cubic Usable Clothing Toggles */}
+              <label className="ai-check-row">
+                <input
+                  type="checkbox"
+                  checked={blockyR6Fit}
+                  onChange={(e) => setBlockyR6Fit(e.target.checked)}
+                />
+                <span>Ajuste Cúbico R6 (llenar 100% del bloque sin bordes vacíos)</span>
+              </label>
+              <label className="ai-check-row">
+                <input
+                  type="checkbox"
+                  checked={skinCutout}
+                  onChange={(e) => setSkinCutout(e.target.checked)}
+                />
+                <span>Piel transparente (ropa usable en cualquier avatar R6)</span>
+              </label>
+              {skinCutout && (
+                <div className="slider-row">
+                  <div className="slider-label">
+                    <span>Recorte de Piel</span>
+                    <strong>{skinTolerance}</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={18}
+                    max={72}
+                    step={2}
+                    value={skinTolerance}
+                    onChange={(e) => setSkinTolerance(Number(e.target.value))}
+                  />
+                </div>
+              )}
+              <label className="ai-check-row">
+                <input
+                  type="checkbox"
+                  checked={polish2D}
+                  onChange={(e) => setPolish2D(e.target.checked)}
+                />
+                <span>Acabado 2D Roblox nítido (realce de tela y detalles)</span>
+              </label>
               <label className="ai-check-row">
                 <input
                   type="checkbox"
@@ -1296,7 +1381,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                   checked={autoWrapSides}
                   onChange={(e) => setAutoWrapSides(e.target.checked)}
                 />
-                <span>Envolver costados sin cortes</span>
+                <span>Envolver 360° costados y hombros sin cortes</span>
               </label>
               <label className="ai-check-row">
                 <input
@@ -1329,10 +1414,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
               <button
                 className="btn btn-primary"
                 onClick={handleAdaptFullOutfit}
-                title="Proyecta Camisa (con brazos rotados en Pose T) + Pantalón + Rasgos Corporales + Color de piel al mismo tiempo"
+                title="Desenvuelve torso, brazos y piernas al 100% del bloque cúbico R6 y recorta piel para ropa usable (Camisa + Pantalón)"
               >
                 <Layers size={14} />
-                <span>Adaptar Set Completo (Camisa + Pantalón)</span>
+                <span>Adaptar a Ropa R6 Cúbica (Set Completo)</span>
               </button>
 
               <button
@@ -1340,20 +1425,23 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 onClick={handleAdaptCurrentGarment}
               >
                 <Wand2 size={13} />
-                <span>Adaptar Solo {garment === 'shirt' ? 'Camisa' : 'Pantalón'}</span>
+                <span>Adaptar Solo {garment === 'shirt' ? 'Camisa' : 'Pantalón'} R6</span>
               </button>
 
-              {/* Direct Image Generation via Gemini / OpenAI */}
+              {/* 2-Stage AI R6 Flat Blocky Redraw -> Pixel-Exact 585x559 Shirt + Pants */}
               {activeProviderMeta.supportsImageGen && (
                 <div className="ai-img-gen-box">
                   <span className="section-title">
-                    <span>Redibujo Directo ({activeProviderMeta.shortLabel})</span>
+                    <span>Redibujo Estilo R6 2D ({activeProviderMeta.shortLabel})</span>
                     <Sparkles size={11} className="accent-icon" />
                   </span>
+                  <p className="action-card-sub" style={{ margin: 0 }}>
+                    La IA redibuja tu traje adaptado al cuerpo cúbico R6 plano y la app lo corta automáticamente a Camisa + Pantalón 585×559.
+                  </p>
                   <input
                     type="text"
                     className="text-input"
-                    placeholder="Detalles extra (ej: conservar moño, placa y guantes)..."
+                    placeholder="Detalles extra (ej: conservar moño, encaje, guantes y medias)..."
                     value={extraImgPrompt}
                     onChange={(e) => setExtraImgPrompt(e.target.value)}
                   />
@@ -1369,10 +1457,31 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                     )}
                     <span>
                       {generatingImgAI
-                        ? 'Generando textura con IA...'
-                        : `Generar Textura con ${activeProviderMeta.shortLabel}`}
+                        ? 'Redibujando traje en R6 2D...'
+                        : `Redibujar R6 2D con ${activeProviderMeta.shortLabel}`}
                     </span>
                   </button>
+                  {aiR6PreviewUrl && (
+                    <div className="ai-r6-preview-card">
+                      <img
+                        src={aiR6PreviewUrl}
+                        alt="Redibujo R6 2D generado por IA"
+                        className="ai-r6-preview-thumb"
+                      />
+                      <button
+                        className="btn btn-ghost"
+                        style={{ padding: '4px 6px', fontSize: 10.5 }}
+                        onClick={() =>
+                          applyOrthographicR6Url(
+                            aiR6PreviewUrl,
+                            `Redibujo R6 IA (${activeProviderMeta.shortLabel})`
+                          )
+                        }
+                      >
+                        Re-aplicar con ajustes R6 actuales
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </>

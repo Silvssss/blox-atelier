@@ -40,19 +40,20 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.0
-          name: BloxAtelier Studio v1.4.0 — Zonas Arrastrables + Gemini 3.5/4 & Nano Banana 3 (Windows .exe)
+          tag_name: v1.5.0
+          name: BloxAtelier Studio v1.5.0 — Adaptador Cúbico R6 Usable + Redibujo IA R6 2D (Windows .exe)
           body: |
-            ## BloxAtelier Studio v1.4.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.5.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
 
-            ### Novedades de v1.4.0
-            - **Zonas 3D→2D arrastrables con clic derecho (y clic izquierdo) + redimensionado**: en el visor de referencia 3D ahora puedes mover libremente las cajas `TORSO`, `B.DER` y `B.IZQ` (en **Frente** y **Espalda** por separado) arrastrando con **clic derecho o izquierdo**, y cambiar su tamaño desde el cuadro en la esquina inferior derecha.
-            - **Detección automática Dual (Frente + Espalda)**: el botón **Buscar Zonas con IA (Frente + Espalda)** analiza ambas vistas simultáneamente (con la IA que elijas o con el escáner local de silueta mejorado) para encontrar la zona más adecuada a convertir en ambas caras.
-            - **Modelos actuales de Google Gemini (2026)**: actualizado de los modelos `2.5-flash` retirados a **`gemini-3.5-flash-lite`**, **`gemini-3.8-flash`**, **`gemini-4-neon`**, **`gemini-4-carbon`** y los nuevos generadores de imagen **`gemini-nano-banana-3`** / **`gemini-nano-banana-2.1`** / **`gemini-3.1-flash-image`**, con migración automática de tu configuración guardada y botón **Detectar modelos** en vivo con tu API Key.
+            ### Novedades de v1.5.0 (Ropa 2D Usable para Avatares Cúbicos R6)
+            - **Desenvoltura Cúbica R6 de Borde a Borde (100% Gratis · Offline)**: en lugar de pegar un recorte estrecho con huecos a los costados, el nuevo motor fila por fila (`unwrapToBlockyR6`) estira y adapta el torso curvo, los brazos finos (con rotación Pose T ±90°) y las piernas al **100% del ancho rectangular del bloque R6** sin franjas vacías.
+            - **Modo Piel Transparente (Ropa Usable en cualquier Avatar R6)**: detecta y recorta limpiamente la piel del modelo 3D (con control de tolerancia y bordes suaves) conservando opacos todos los detalles de la ropa (chalecos, moños, encajes, guantes, medias y botas) para que se pueda vestir sobre cualquier color de piel R6.
+            - **Envoltura 360° sin cortes + Acabado 2D Roblox**: fusiona suavemente frente y espalda en los costados (`DER`, `IZQ`, `EXT`, `INT`, hombros y bajos) sin rastros de cabeza ni fondo, con realce 2D nítido y **R6 Clásico** activado por defecto en el visor 3D.
+            - **Redibujo IA en Estilo R6 2D Plano → 585×559 Automático**: al usar Google Gemini (`gemini-nano-banana-3`) u OpenAI (`gpt-image-1`), la IA redibuja el atuendo en formato R6 cúbico plano (sin cabeza ni perspectiva) y la app lo corta automáticamente en **Camisa + Pantalón 585×559** listos para subir a Roblox.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

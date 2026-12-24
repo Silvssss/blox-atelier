@@ -137,7 +137,7 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
   onExportPromoCard,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
-  const [rigType, setRigType] = useState<RigType>('R15');
+  const [rigType, setRigType] = useState<RigType>('R6');
   const [animMode, setAnimMode] = useState<AnimationMode>('idle');
   const [lighting, setLighting] = useState<LightingPreset>('studio');
   const [showWireframe, setShowWireframe] = useState(false);
@@ -217,7 +217,7 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
       lastY: 0,
     },
     animMode: 'idle',
-    rigType: 'R15',
+    rigType: 'R6',
     skinColor,
   });
 
