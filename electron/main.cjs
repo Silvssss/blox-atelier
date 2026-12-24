@@ -1,8 +1,115 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const crypto = require('crypto');
 
 let mainWindow = null;
+let mcpServer = null;
+const MCP_PORT = Number(process.env.BLOX_ATELIER_MCP_PORT || 47821);
+let mcpRunning = false;
+
+function getMcpScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'mcp', 'blox-atelier-mcp.cjs');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, '../mcp/blox-atelier-mcp.cjs');
+}
+
+function dispatchMcpToRenderer(method, params) {
+  return new Promise((resolve, reject) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      reject(new Error('La ventana principal de BloxAtelier Studio no está lista.'));
+      return;
+    }
+    const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random()}`;
+    const channel = `mcp-result:${id}`;
+    const timer = setTimeout(() => {
+      ipcMain.removeAllListeners(channel);
+      reject(new Error(`Timeout ejecutando "${method}" en BloxAtelier Studio.`));
+    }, 18000);
+
+    ipcMain.once(channel, (_event, payload) => {
+      clearTimeout(timer);
+      if (payload && payload.ok) {
+        resolve(payload.data);
+      } else {
+        reject(new Error((payload && payload.error) || 'Error ejecutando comando MCP'));
+      }
+    });
+
+    mainWindow.webContents.send('mcp-command', { id, method, params });
+  });
+}
+
+function startMcpBridgeServer() {
+  if (mcpServer) return;
+  mcpServer = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+    if (req.method === 'GET' && req.url === '/health') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          ok: true,
+          app: 'BloxAtelier Studio',
+          version: app.getVersion(),
+          port: MCP_PORT,
+          scriptPath: getMcpScriptPath(),
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/rpc') {
+      const chunks = [];
+      let total = 0;
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > 16 * 1024 * 1024) {
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', async () => {
+        try {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const { method, params } = JSON.parse(raw || '{}');
+          if (!method || typeof method !== 'string') {
+            res.writeHead(400);
+            res.end(JSON.stringify({ ok: false, error: 'Missing method' }));
+            return;
+          }
+          const data = await dispatchMcpToRenderer(method, params || {});
+          res.writeHead(200);
+          res.end(JSON.stringify({ ok: true, data }));
+        } catch (err) {
+          res.writeHead(500);
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: String(err && err.message ? err.message : err),
+            })
+          );
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+  });
+
+  mcpServer.on('error', () => {
+    mcpRunning = false;
+  });
+
+  mcpServer.listen(MCP_PORT, '127.0.0.1', () => {
+    mcpRunning = true;
+  });
+}
 
 function getIconPath() {
   const ico = path.join(__dirname, '../build/icon.ico');
@@ -218,11 +325,32 @@ ipcMain.handle('desktop:read-autosave', async () => {
   }
 });
 
+ipcMain.handle('desktop:get-mcp-info', async () => {
+  return {
+    running: mcpRunning,
+    port: MCP_PORT,
+    url: `http://127.0.0.1:${MCP_PORT}`,
+    scriptPath: getMcpScriptPath(),
+  };
+});
+
 app.whenReady().then(() => {
+  startMcpBridgeServer();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  if (mcpServer) {
+    try {
+      mcpServer.close();
+    } catch {
+      // ignore
+    }
+    mcpServer = null;
+  }
 });
 
 app.on('window-all-closed', () => {

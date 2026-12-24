@@ -18,4 +18,13 @@ contextBridge.exposeInMainWorld('desktopAPI', {
     ipcRenderer.on('menu-action', listener);
     return () => ipcRenderer.removeListener('menu-action', listener);
   },
+  getMcpInfo: () => ipcRenderer.invoke('desktop:get-mcp-info'),
+  onMcpCommand: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('mcp-command', listener);
+    return () => ipcRenderer.removeListener('mcp-command', listener);
+  },
+  sendMcpResult: (id, payload) => {
+    ipcRenderer.send(`mcp-result:${id}`, payload);
+  },
 });

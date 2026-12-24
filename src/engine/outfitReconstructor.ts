@@ -497,11 +497,15 @@ function drawScallopedLace(
   direction: 'up' | 'down' = 'up'
 ) {
   ctx.save();
+  // Soft drop contact shadow beneath lace onto fabric
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.fillRect(x, direction === 'up' ? y + 2 : y - 4, w, 2.5);
+
   ctx.fillStyle = color;
-  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-  ctx.lineWidth = 0.8;
-  // Base trim ribbon
-  ctx.fillRect(x, y - 2, w, 4);
+  ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+  ctx.lineWidth = 0.85;
+  ctx.fillRect(x, y - 2, w, 4.2);
+
   const step = radius * 2;
   const count = Math.ceil(w / step);
   for (let i = 0; i < count; i++) {
@@ -510,16 +514,23 @@ function drawScallopedLace(
     if (direction === 'up') {
       ctx.arc(cx, y - 2, radius, Math.PI, 0);
     } else {
-      ctx.arc(cx, y + 2, radius, 0, Math.PI);
+      ctx.arc(cx, y + 2.2, radius, 0, Math.PI);
     }
     ctx.fill();
     ctx.stroke();
+
+    // Subtle delicate lace eyelet pinhole
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.arc(cx, direction === 'up' ? y - 2.6 : y + 2.6, 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = color;
   }
   ctx.restore();
 }
 
 /**
- * Draws subtle cylindrical 2D Roblox fabric shading across a rectangle so flat R6 blocks look crisp & 3D!
+ * Draws rich 2D Roblox Catalog cylindrical fabric shading + subtle cloth fold creases!
  */
 function drawFabricShadeOverlay(
   ctx: CanvasRenderingContext2D,
@@ -530,21 +541,47 @@ function drawFabricShadeOverlay(
   strength = 0.28
 ) {
   ctx.save();
+  // Cylindrical side wrap ambient occlusion + central highlight
   const hGrad = ctx.createLinearGradient(x, y, x + w, y);
-  hGrad.addColorStop(0, `rgba(0,0,0,${strength})`);
-  hGrad.addColorStop(0.22, 'rgba(255,255,255,0.06)');
-  hGrad.addColorStop(0.5, 'rgba(255,255,255,0.10)');
-  hGrad.addColorStop(0.78, 'rgba(255,255,255,0.04)');
-  hGrad.addColorStop(1, `rgba(0,0,0,${strength})`);
+  hGrad.addColorStop(0, `rgba(0,0,0,${strength * 1.15})`);
+  hGrad.addColorStop(0.14, `rgba(0,0,0,${strength * 0.35})`);
+  hGrad.addColorStop(0.32, 'rgba(255,255,255,0.09)');
+  hGrad.addColorStop(0.5, 'rgba(255,255,255,0.13)');
+  hGrad.addColorStop(0.68, 'rgba(255,255,255,0.06)');
+  hGrad.addColorStop(0.86, `rgba(0,0,0,${strength * 0.35})`);
+  hGrad.addColorStop(1, `rgba(0,0,0,${strength * 1.15})`);
   ctx.fillStyle = hGrad;
   ctx.fillRect(x, y, w, h);
 
+  // Vertical top studio sheen & bottom hem shadow
   const vGrad = ctx.createLinearGradient(x, y, x, y + h);
-  vGrad.addColorStop(0, 'rgba(255,255,255,0.07)');
-  vGrad.addColorStop(0.65, 'rgba(0,0,0,0)');
-  vGrad.addColorStop(1, `rgba(0,0,0,${strength * 0.85})`);
+  vGrad.addColorStop(0, 'rgba(255,255,255,0.10)');
+  vGrad.addColorStop(0.35, 'rgba(255,255,255,0.02)');
+  vGrad.addColorStop(0.72, 'rgba(0,0,0,0.04)');
+  vGrad.addColorStop(1, `rgba(0,0,0,${strength * 0.95})`);
   ctx.fillStyle = vGrad;
   ctx.fillRect(x, y, w, h);
+
+  // Subtle diagonal tension fold lines (gives authentic pro Roblox clothing feel!)
+  if (h >= 36 && w >= 48) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.12, y + h * 0.32);
+    ctx.quadraticCurveTo(x + w * 0.34, y + h * 0.38, x + w * 0.44, y + h * 0.44);
+    ctx.moveTo(x + w * 0.88, y + h * 0.32);
+    ctx.quadraticCurveTo(x + w * 0.66, y + h * 0.38, x + w * 0.56, y + h * 0.44);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.14, y + h * 0.30);
+    ctx.quadraticCurveTo(x + w * 0.34, y + h * 0.36, x + w * 0.43, y + h * 0.42);
+    ctx.moveTo(x + w * 0.86, y + h * 0.30);
+    ctx.quadraticCurveTo(x + w * 0.66, y + h * 0.36, x + w * 0.57, y + h * 0.42);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

@@ -1351,7 +1351,7 @@ function buildSeamlessCapCanvas(
         cnt++;
       }
     }
-    if (cnt < total * 0.25) return [0, 0, 0, 0];
+    if (cnt < total * 0.6) return [0, 0, 0, 0];
     return [Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt), 255];
   };
 
@@ -1368,6 +1368,7 @@ function buildSeamlessCapCanvas(
 /**
  * Dual-View (Front + Optional Back) 3D Anthropomorphic Model -> Cubic Roblox R6 585x559 UV Engine!
  * Features:
+ * - Supports pure Clothing-Only 3D render passes from .GLB/.OBJ/.FBX Blender Material Slots (ZERO skin bleed!)
  * - True edge-to-edge R6 scanline unwrapping (no floating hourglass gaps or thin arm stripes!)
  * - Automatic T-Pose ±90° arm rotation
  * - Optional Smart Skin-to-Transparent R6 Cutout (so clothing is directly usable on any R6 avatar!)
@@ -1392,15 +1393,33 @@ export function adaptDualView3DToRobloxUV(
     skinCutout?: boolean;
     skinTolerance?: number;
     polish2D?: boolean;
+    clothesOnlyFront?: HTMLImageElement | null;
+    clothesOnlyBack?: HTMLImageElement | null;
   }
 ): { canvas: HTMLCanvasElement; dominantColor: string; accentColor: string } {
+  // If a real 3D model separated Clothing vs Body materials AND skinCutout is ON,
+  // project directly from the pure Clothing-Only render (100% exact transparent skin, zero gray halos!)
+  const usePureClothesPass = Boolean(
+    (options.skinCutout ?? true) && options.clothesOnlyFront
+  );
+  const effectiveFrontImg = usePureClothesPass
+    ? options.clothesOnlyFront!
+    : frontImg;
+  const effectiveBackImg = usePureClothesPass
+    ? options.clothesOnlyBack || null
+    : backImg;
+
   const frontClean = prepareCleanedSource(
-    frontImg,
-    options.removeBg,
+    effectiveFrontImg,
+    usePureClothesPass ? false : options.removeBg,
     options.bgTolerance
   );
-  const backClean = backImg
-    ? prepareCleanedSource(backImg, options.removeBg, options.bgTolerance)
+  const backClean = effectiveBackImg
+    ? prepareCleanedSource(
+        effectiveBackImg,
+        usePureClothesPass ? false : options.removeBg,
+        options.bgTolerance
+      )
     : null;
 
   const sampleRegionPalette = (src: HTMLCanvasElement, rect: NormRect) => {
@@ -1455,7 +1474,9 @@ export function adaptDualView3DToRobloxUV(
   const ctx = out.getContext('2d')!;
 
   const useBlockyR6 = options.blockyR6Fit ?? true;
-  const useSkinCutout = options.skinCutout ?? true;
+  // When using pure Clothing-Only 3D pass, skin is ALREADY transparent alpha=0 — no chroma key needed!
+  const useSkinCutout = usePureClothesPass ? false : (options.skinCutout ?? true);
+  const fillOpaqueBehind = !(options.skinCutout ?? true);
   const usePolish2D = options.polish2D ?? true;
   const skinTol = options.skinTolerance ?? 40;
   const baseFill = options.respectBodyColor ? options.bodyColor : torsoPalette.dom;
@@ -1497,7 +1518,7 @@ export function adaptDualView3DToRobloxUV(
     tctx.restore();
 
     const unwrapped = unwrapToBlockyR6(tmp, {
-      trimVertical: opts?.trimVertical ?? true,
+      trimVertical: usePureClothesPass ? false : (opts?.trimVertical ?? true),
       blockyStrength: useBlockyR6 ? 1 : 0,
       skinCutout: useSkinCutout,
       bodyColor: options.bodyColor,
@@ -1506,7 +1527,7 @@ export function adaptDualView3DToRobloxUV(
     });
 
     // Only fill opaque body color behind if skinCutout is OFF (e.g. full furry/anthro body suit)
-    if (!useSkinCutout) {
+    if (fillOpaqueBehind) {
       const solid = document.createElement('canvas');
       solid.width = destW;
       solid.height = destH;

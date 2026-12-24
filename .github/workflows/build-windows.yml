@@ -40,20 +40,23 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.0
-          name: BloxAtelier Studio v1.7.0 — Texturas 3D en Capas estilo Blender (.GLB/.OBJ/.FBX) (.exe)
+          tag_name: v1.8.0
+          name: BloxAtelier Studio v1.8.0 — Materiales 3D estilo Blender + Adaptador R6 Limpio + Servidor MCP Local (.exe)
           body: |
-            ## BloxAtelier Studio v1.7.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.8.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
-            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
+            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo (incluye el servidor MCP listo en `resources/mcp/blox-atelier-mcp.cjs`).
 
-            ### Novedades de v1.7.0
-            - **Texturas del Modelo 3D en Capas (estilo Blender)**: cuando subes un modelo `.GLB`, `.GLTF`, `.OBJ` o `.FBX` sin texturas integradas (o con texturas separadas en una carpeta), ahora aparece la tarjeta **Texturas del Modelo 3D (Capas)** para subir una o varias texturas PNG/JPG/WEBP y apilarlas en vivo sobre el modelo 3D.
-            - **Asignación por Material (Slots de Blender) + Auto-emparejado**: elige si cada capa se aplica a **Todas las mallas** o a un **Material específico** del `.glb`/`.obj`/`.fbx` (la app empareja automáticamente por nombre si coincide con el material).
-            - **Canales PBR, Mezcla, Opacidad y Flip Y**: soporta **Color Base (Albedo)**, **Normal / Relieve**, **Rugosidad** y **Alfa / Recorte**, con modos de mezcla (`Normal`, `Multiplicar`, `Superponer`, `Trama`), opacidad `0–100%`, orden de capas (`↑`/`↓`), visibilidad (`👁`) y botón **`Flip Y`** para corregir UVs invertidos entre GLB y OBJ/FBX.
-            - **Re-escaneo y Re-identificación Automática**: cada vez que añades o editas una capa de textura, el modelo 3D se vuelve a renderizar al instante en Frente y Espalda y actualiza automáticamente el **Color del Cuerpo** y la tarjeta **Ropa Identificada (Vector R6 Limpio)**.
+            ### Novedades de v1.8.0
+            - **Materiales 3D Ordenados (Estilo Blender Properties)**: los modelos `.GLB`, `.GLTF`, `.OBJ` y `.FBX` ahora muestran una lista ordenada de **Slots de Material** (`1. Cuerpo`, `2. Ropa`, etc.) con vista de **Shader** por material:
+              - Asigna el rol exacto de cada material (**Cuerpo / Piel**, **Ropa** o **Ignorar**), cambia su **Color Base (Tint)**, ocúltalo con el ojo (`👁`) y añade capas de textura independientes por material con **Flip Y**, **Flip X** y cambio **UV0 / UV1**.
+            - **Corrección Crítica de Vista 3D en Negro (WebGL)**: se reemplazaron los renderizadores temporales por un motor WebGL compartido reutilizable para que el **Avatar 3D de la derecha** nunca pierda su contexto ni se ponga negro al editar texturas 3D.
+            - **Adaptación 3D → 2D R6 Mucho Más Limpia (Pase «Solo Ropa»)**:
+              - Nuevo pase automático **Solo Ropa** (ocultando mallas de cuerpo/piel al proyectar) + pestaña de vista previa **Solo Ropa** y detección del color de piel desde el pase **Solo Cuerpo**.
+              - Eliminadas las cajas grises en `ARRIBA` / `ABAJO` / `ARR` en hombros y abdomen descubiertos + sombreado cilíndrico, pliegues de tela y encajes vectoriales mejorados en el sintetizador R6 limpio.
+            - **Servidor MCP Local Integrado (`blox-atelier-mcp.cjs`)**: nuevo botón **MCP** en la barra superior con configuración JSON de 1 clic para conectar **Antigravity Desktop**, **Claude Desktop** o **Cursor** directamente a tu ventana de BloxAtelier Studio (`127.0.0.1:47821`), ver tus previews 2D/3D en vivo y diseñar o perfeccionar ropa 2D de Roblox de forma asistida.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

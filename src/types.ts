@@ -172,6 +172,23 @@ export interface DesktopAPI {
   writeAutosave: (jsonString: string) => Promise<{ ok: boolean }>;
   readAutosave: () => Promise<{ ok: boolean; content?: string }>;
   onMenuAction: (callback: (action: string) => void) => () => void;
+  getMcpInfo?: () => Promise<{
+    running: boolean;
+    port: number;
+    url: string;
+    scriptPath: string;
+  }>;
+  onMcpCommand?: (
+    callback: (payload: {
+      id: string;
+      method: string;
+      params: Record<string, unknown>;
+    }) => void
+  ) => () => void;
+  sendMcpResult?: (
+    id: string,
+    payload: { ok: boolean; data?: unknown; error?: string }
+  ) => void;
 }
 
 declare global {

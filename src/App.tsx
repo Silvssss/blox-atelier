@@ -46,6 +46,8 @@ import {
   Shield,
   Combine,
   Bot,
+  Plug,
+  Check,
 } from 'lucide-react';
 import {
   BlendMode,
@@ -111,6 +113,10 @@ import {
   generateStylizedAnatomyLayer,
   StylizedAnatomyOptions,
 } from './engine/aiClothingEngine';
+import {
+  DetectedOutfitBlueprint,
+  synthesizeCleanR6Outfit,
+} from './engine/outfitReconstructor';
 import {
   exportCanvasPNG,
   exportDataUrlPNG,
@@ -211,6 +217,14 @@ export default function App() {
   const [leftTab, setLeftTab] = useState<LeftTab>('color');
   const [rightTab, setRightTab] = useState<RightTab>('layers');
   const [showPresetsModal, setShowPresetsModal] = useState(false);
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [mcpInfo, setMcpInfo] = useState<{
+    running: boolean;
+    port: number;
+    url: string;
+    scriptPath: string;
+  } | null>(null);
+  const [mcpCopied, setMcpCopied] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Selected Decal / Text
@@ -1235,6 +1249,475 @@ export default function App() {
   const canUndo = historyRef.current[garment].undo.length > 0 && historyTick >= 0;
   const canRedo = historyRef.current[garment].redo.length > 0 && historyTick >= 0;
 
+  // ================= LIVE LOCAL MCP BRIDGE (Electron PC) =================
+  const mcpStateRef = useRef({
+    projectName,
+    garment,
+    shirtState,
+    pantsState,
+    brushColor,
+    secondaryColor,
+    skinColor,
+    validation,
+    handleApplyFullOutfitAdaptation,
+    handleSetPrimaryColor,
+    handleCleanDeadSpaceAll,
+    pushUndoSnapshot,
+    recompositeAll,
+    showToast,
+  });
+  mcpStateRef.current = {
+    projectName,
+    garment,
+    shirtState,
+    pantsState,
+    brushColor,
+    secondaryColor,
+    skinColor,
+    validation,
+    handleApplyFullOutfitAdaptation,
+    handleSetPrimaryColor,
+    handleCleanDeadSpaceAll,
+    pushUndoSnapshot,
+    recompositeAll,
+    showToast,
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    if (window.desktopAPI?.getMcpInfo) {
+      window.desktopAPI
+        .getMcpInfo()
+        .then((info) => {
+          if (mounted) setMcpInfo(info);
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
+
+    if (!window.desktopAPI?.onMcpCommand || !window.desktopAPI?.sendMcpResult) {
+      return () => {
+        mounted = false;
+      };
+    }
+
+    const unsub = window.desktopAPI.onMcpCommand(({ id, method, params }) => {
+      const send = (payload: { ok: boolean; data?: unknown; error?: string }) => {
+        window.desktopAPI?.sendMcpResult?.(id, payload);
+      };
+
+      try {
+        const s = mcpStateRef.current;
+
+        if (method === 'get_studio_state') {
+          send({
+            ok: true,
+            data: {
+              projectName: s.projectName,
+              activeGarment: s.garment,
+              colors: {
+                primary: s.brushColor,
+                secondary: s.secondaryColor,
+                skinColor: s.skinColor,
+              },
+              shirtLayers: s.shirtState.layers.map((l) => ({
+                id: l.id,
+                name: l.name,
+                visible: l.visible,
+                opacity: l.opacity,
+                blendMode: l.blendMode,
+              })),
+              pantsLayers: s.pantsState.layers.map((l) => ({
+                id: l.id,
+                name: l.name,
+                visible: l.visible,
+                opacity: l.opacity,
+                blendMode: l.blendMode,
+              })),
+              validator: {
+                score: s.validation.score,
+                ready: s.validation.ready,
+                deadSpacePixels: s.validation.deadSpacePixels,
+                seamMismatchCount: s.validation.seamMismatches.length,
+                issues: s.validation.issues.map((i) => ({
+                  level: i.level,
+                  title: i.title,
+                })),
+              },
+              uvFaces: UV_FACES.map((f) => ({
+                id: f.id,
+                part: f.part,
+                side: f.side,
+                x: f.x,
+                y: f.y,
+                w: f.w,
+                h: f.h,
+              })),
+            },
+          });
+          return;
+        }
+
+        if (method === 'capture_previews') {
+          compositeGarment(
+            shirtCompositeRef.current,
+            s.shirtState.layers,
+            s.shirtState.decals,
+            s.shirtState.texts
+          );
+          compositeGarment(
+            pantsCompositeRef.current,
+            s.pantsState.layers,
+            s.pantsState.decals,
+            s.pantsState.texts
+          );
+          const includeShirt2D = params.includeShirt2D !== false;
+          const includePants2D = params.includePants2D === true;
+          const includeAvatar3D = params.includeAvatar3D !== false;
+          const avatar3D =
+            includeAvatar3D && capture3DRef.current
+              ? capture3DRef.current()
+              : null;
+          send({
+            ok: true,
+            data: {
+              projectName: s.projectName,
+              garment: s.garment,
+              skinColor: s.skinColor,
+              validationScore: s.validation.score,
+              shirt2D: includeShirt2D
+                ? shirtCompositeRef.current.toDataURL('image/png')
+                : null,
+              pants2D: includePants2D
+                ? pantsCompositeRef.current.toDataURL('image/png')
+                : null,
+              avatar3D,
+            },
+          });
+          return;
+        }
+
+        if (method === 'apply_clean_r6_blueprint') {
+          const accRaw = (params.accessories as Record<string, boolean>) || {};
+          const bp: DetectedOutfitBlueprint = {
+            upperStyle:
+              (params.upperStyle as DetectedOutfitBlueprint['upperStyle']) ||
+              'vest_corset',
+            neckline:
+              (params.neckline as DetectedOutfitBlueprint['neckline']) ||
+              'collar_bow',
+            sleeveStyle:
+              (params.sleeveStyle as DetectedOutfitBlueprint['sleeveStyle']) ||
+              'long_gloves',
+            bottomStyle:
+              (params.bottomStyle as DetectedOutfitBlueprint['bottomStyle']) ||
+              'shorts_stockings',
+            primaryFabric: String(params.primaryFabric || '#262930'),
+            secondaryFabric: String(params.secondaryFabric || '#20242c'),
+            trimColor: String(params.trimColor || '#f4f6f9'),
+            accentColor: String(params.accentColor || '#dc2626'),
+            shoeColor: String(params.shoeColor || '#191b20'),
+            bodyColor: String(params.bodyColor || s.skinColor || '#c59d7e'),
+            cropHeight:
+              typeof params.cropHeight === 'number' ? params.cropHeight : 0.92,
+            gloveStartY:
+              typeof params.gloveStartY === 'number' ? params.gloveStartY : 0.42,
+            stockingStartY:
+              typeof params.stockingStartY === 'number'
+                ? params.stockingStartY
+                : 0.36,
+            accessories: {
+              bowTie: Boolean(accRaw.bowTie),
+              collarTrim: Boolean(accRaw.collarTrim),
+              chestBadge: Boolean(accRaw.chestBadge),
+              laceTrim: Boolean(accRaw.laceTrim),
+              frontButtonsOrLace: Boolean(accRaw.frontButtonsOrLace),
+              waistBelt: Boolean(accRaw.waistBelt),
+              thighGarters: Boolean(accRaw.thighGarters),
+              bootsOrShoes: accRaw.bootsOrShoes !== false,
+            },
+            summary: String(params.summary || 'MCP R6 Outfit'),
+          };
+          const synth = synthesizeCleanR6Outfit(bp);
+          s.handleApplyFullOutfitAdaptation({
+            shirtCanvas: synth.shirtCanvas,
+            pantsCanvas: synth.pantsCanvas,
+            label: `MCP · ${bp.summary}`,
+            addShading: false,
+            anatomyOpts: params.includeBodyShading
+              ? {
+                  enabled: true,
+                  bodyColor: bp.bodyColor,
+                  respectBodyTransparency: true,
+                  chestContour: true,
+                  abdomenDetail: true,
+                  navelDetail: true,
+                  collarbones: true,
+                  backContour: true,
+                  intensity: 0.48,
+                }
+              : undefined,
+            dominantColor: bp.primaryFabric,
+            accentColor: bp.accentColor,
+            syncSkinColor: bp.bodyColor,
+          });
+          s.showToast(`MCP aplicó outfit limpio R6: ${bp.summary}`);
+          send({
+            ok: true,
+            data: {
+              applied: true,
+              summary: bp.summary,
+              skinColor: bp.bodyColor,
+            },
+          });
+          return;
+        }
+
+        if (method === 'draw_vector_layer') {
+          const targetGarment: GarmentType =
+            params.garment === 'pants'
+              ? 'pants'
+              : params.garment === 'shirt'
+              ? 'shirt'
+              : s.garment;
+          const layerName = String(params.layerName || 'MCP Detalle');
+          const replaceLayer = Boolean(params.replaceLayer);
+          const commands = Array.isArray(params.commands)
+            ? (params.commands as Array<Record<string, unknown>>)
+            : [];
+
+          s.pushUndoSnapshot(targetGarment);
+          const setter = targetGarment === 'shirt' ? setShirtState : setPantsState;
+          const stateObj = targetGarment === 'shirt' ? s.shirtState : s.pantsState;
+
+          let targetLayer = replaceLayer
+            ? stateObj.layers.find((l) => l.name === layerName)
+            : undefined;
+          let isNew = false;
+
+          if (!targetLayer) {
+            targetLayer = createLayer(layerName);
+            isNew = true;
+          } else {
+            const c = targetLayer.canvas.getContext('2d')!;
+            c.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+          }
+
+          if (typeof params.opacity === 'number') {
+            targetLayer.opacity = Math.max(0, Math.min(1, params.opacity));
+          }
+          if (typeof params.blendMode === 'string') {
+            targetLayer.blendMode = params.blendMode as BlendMode;
+          }
+
+          const ctx = targetLayer.canvas.getContext('2d')!;
+          for (const cmd of commands) {
+            const op = String(cmd.op || '');
+            ctx.save();
+            if (typeof cmd.alpha === 'number') {
+              ctx.globalAlpha = Math.max(0, Math.min(1, cmd.alpha));
+            }
+            if (typeof cmd.fill === 'string') ctx.fillStyle = cmd.fill;
+            if (typeof cmd.stroke === 'string') ctx.strokeStyle = cmd.stroke;
+            if (typeof cmd.lineWidth === 'number') ctx.lineWidth = cmd.lineWidth;
+
+            const x = Number(cmd.x || 0);
+            const y = Number(cmd.y || 0);
+            const w = Number(cmd.w || 0);
+            const h = Number(cmd.h || 0);
+
+            if (op === 'rect') {
+              if (cmd.fill) ctx.fillRect(x, y, w, h);
+              if (cmd.stroke) ctx.strokeRect(x, y, w, h);
+            } else if (op === 'roundRect') {
+              const r = Math.max(0, Number(cmd.radius || 4));
+              ctx.beginPath();
+              ctx.roundRect(x, y, w, h, r);
+              if (cmd.fill) ctx.fill();
+              if (cmd.stroke) ctx.stroke();
+            } else if (op === 'ellipse') {
+              const rx = Math.max(1, Number(cmd.rx ?? w / 2));
+              const ry = Math.max(1, Number(cmd.ry ?? h / 2));
+              ctx.beginPath();
+              ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+              if (cmd.fill) ctx.fill();
+              if (cmd.stroke) ctx.stroke();
+            } else if (op === 'polygon' && Array.isArray(cmd.points)) {
+              const pts = cmd.points as Array<[number, number]>;
+              if (pts.length >= 2) {
+                ctx.beginPath();
+                ctx.moveTo(Number(pts[0][0]), Number(pts[0][1]));
+                for (let i = 1; i < pts.length; i++) {
+                  ctx.lineTo(Number(pts[i][0]), Number(pts[i][1]));
+                }
+                ctx.closePath();
+                if (cmd.fill) ctx.fill();
+                if (cmd.stroke) ctx.stroke();
+              }
+            } else if (op === 'line') {
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineTo(Number(cmd.x2 ?? x), Number(cmd.y2 ?? y));
+              ctx.stroke();
+            } else if (op === 'text' && typeof cmd.text === 'string') {
+              const fs = Number(cmd.fontSize || 16);
+              ctx.font = `${cmd.bold ? '700' : '500'} ${fs}px "Space Grotesk", sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              if (cmd.stroke) ctx.strokeText(cmd.text, x, y);
+              if (cmd.fill || !cmd.stroke) ctx.fillText(cmd.text, x, y);
+            } else if (op === 'clearRect') {
+              ctx.clearRect(x, y, w, h);
+            } else if (op === 'cutoutEllipse') {
+              ctx.globalCompositeOperation = 'destination-out';
+              ctx.fillStyle = '#000000';
+              ctx.beginPath();
+              ctx.ellipse(
+                x,
+                y,
+                Math.max(1, Number(cmd.rx ?? w / 2)),
+                Math.max(1, Number(cmd.ry ?? h / 2)),
+                0,
+                0,
+                Math.PI * 2
+              );
+              ctx.fill();
+            } else if (op === 'lace') {
+              const spacing = Math.max(3, Number(cmd.spacing || 6));
+              const rad = spacing * 0.52;
+              const dir = cmd.direction === 'up' ? -1 : 1;
+              ctx.fillStyle = String(cmd.fill || '#f5f6f9');
+              for (let lx = x + rad; lx < x + w; lx += spacing) {
+                ctx.beginPath();
+                ctx.arc(lx, y, rad, dir > 0 ? 0 : Math.PI, dir > 0 ? Math.PI : Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
+
+          clearDeadSpaceOnCanvas(targetLayer.canvas, 0);
+
+          const finalLayer = targetLayer;
+          setter((prev) => ({
+            ...prev,
+            layers: isNew
+              ? [...prev.layers, finalLayer]
+              : prev.layers.map((l) => (l.id === finalLayer.id ? { ...finalLayer } : l)),
+            activeLayerId: finalLayer.id,
+          }));
+          s.showToast(`MCP dibujó ${commands.length} trazos en "${layerName}"`);
+          send({
+            ok: true,
+            data: {
+              garment: targetGarment,
+              layerId: finalLayer.id,
+              layerName: finalLayer.name,
+              commandsExecuted: commands.length,
+            },
+          });
+          return;
+        }
+
+        if (method === 'set_studio_options') {
+          if (params.garment === 'shirt' || params.garment === 'pants') {
+            setGarment(params.garment);
+          }
+          if (typeof params.projectName === 'string' && params.projectName.trim()) {
+            setProjectName(params.projectName.trim());
+          }
+          if (typeof params.skinColor === 'string') {
+            setSkinColor(params.skinColor);
+          }
+          if (typeof params.primaryColor === 'string') {
+            s.handleSetPrimaryColor(params.primaryColor);
+          }
+          if (typeof params.secondaryColor === 'string') {
+            setSecondaryColor(params.secondaryColor);
+          }
+          if (params.cleanDeadSpace === true) {
+            s.handleCleanDeadSpaceAll();
+          }
+          send({ ok: true, data: { updated: true } });
+          return;
+        }
+
+        if (method === 'export_roblox_png') {
+          const targetGarment: GarmentType =
+            params.garment === 'pants'
+              ? 'pants'
+              : params.garment === 'shirt'
+              ? 'shirt'
+              : s.garment;
+          const targetCanvas =
+            targetGarment === 'shirt'
+              ? shirtCompositeRef.current
+              : pantsCompositeRef.current;
+          const st = targetGarment === 'shirt' ? s.shirtState : s.pantsState;
+          compositeGarment(targetCanvas, st.layers, st.decals, st.texts);
+          const report = validateGarmentCanvas(targetCanvas, targetGarment);
+          send({
+            ok: true,
+            data: {
+              garment: targetGarment,
+              validationScore: report.score,
+              pngDataUrl: targetCanvas.toDataURL('image/png'),
+            },
+          });
+          return;
+        }
+
+        send({ ok: false, error: `Comando MCP desconocido: ${method}` });
+      } catch (err) {
+        send({
+          ok: false,
+          error: String(err instanceof Error ? err.message : err),
+        });
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, []);
+
+  const mcpScriptDisplayPath =
+    mcpInfo?.scriptPath ||
+    'C:\\Program Files\\BloxAtelier Studio\\resources\\mcp\\blox-atelier-mcp.cjs';
+
+  const mcpConfigJson = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            'blox-atelier': {
+              command: 'node',
+              args: [mcpScriptDisplayPath],
+              env: {
+                BLOX_ATELIER_MCP_URL: mcpInfo?.url || 'http://127.0.0.1:47821',
+              },
+            },
+          },
+        },
+        null,
+        2
+      ),
+    [mcpScriptDisplayPath, mcpInfo?.url]
+  );
+
+  const handleCopyMcpConfig = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpConfigJson);
+      setMcpCopied(true);
+      showToast('Configuración MCP (JSON) copiada al portapapeles');
+      setTimeout(() => setMcpCopied(false), 2200);
+    } catch {
+      showToast('Copia el bloque JSON manualmente con Ctrl+C');
+    }
+  };
+
   return (
     <div className="studio-shell">
       {/* Hidden file inputs */}
@@ -1333,6 +1816,15 @@ export default function App() {
           >
             <LayoutGrid size={14} />
             <span>Plantillas</span>
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => setShowMcpModal(true)}
+            title="Conectar Antigravity Desktop / Claude Desktop / Cursor mediante servidor MCP local"
+          >
+            <Plug size={14} className={mcpInfo?.running ? 'accent-icon' : ''} />
+            <span>MCP</span>
+            {mcpInfo?.running && <span className="mcp-dot live" />}
           </button>
           <button
             className="btn btn-ghost"
@@ -2734,6 +3226,118 @@ export default function App() {
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MCP CONNECTION MODAL */}
+      {showMcpModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowMcpModal(false)}
+        >
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Plug size={16} className="accent-icon" />
+                <h2>Conectar IA vía MCP (BloxAtelier Local Bridge)</h2>
+              </div>
+              <button
+                className="icon-btn-sm"
+                onClick={() => setShowMcpModal(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-content">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div
+                  className={`mcp-status-pill ${
+                    mcpInfo?.running ? 'live' : 'offline'
+                  }`}
+                >
+                  <span
+                    className={`mcp-dot ${mcpInfo?.running ? 'live' : ''}`}
+                  />
+                  <span>
+                    {mcpInfo?.running
+                      ? `Puente MCP Local Activo · ${mcpInfo.url}`
+                      : 'Modo Navegador · Abre el .exe de PC para activar 127.0.0.1:47821'}
+                  </span>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleCopyMcpConfig}
+                >
+                  {mcpCopied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>
+                    {mcpCopied ? 'Config Copiada ✓' : 'Copiar Config MCP (JSON)'}
+                  </span>
+                </button>
+              </div>
+
+              <p className="action-card-sub" style={{ fontSize: 12, margin: 0 }}>
+                Conecta <strong>Antigravity Desktop</strong>,{' '}
+                <strong>Claude Desktop</strong> o <strong>Cursor</strong> en tu
+                PC directamente a esta ventana de BloxAtelier Studio para que la
+                IA vea tus previews 2D/3D en vivo, cree outfits R6 limpios y
+                dibuje detalles pixel a pixel sin errores.
+              </p>
+
+              <pre className="mcp-code-box">{mcpConfigJson}</pre>
+
+              <div className="mcp-tools-grid">
+                <div className="mcp-tool-pill">
+                  <code>get_studio_state</code>
+                  <span>Lee capas, colores, UV y puntaje del validador</span>
+                </div>
+                <div className="mcp-tool-pill">
+                  <code>capture_previews</code>
+                  <span>Envía capturas PNG del lienzo 2D y del Avatar 3D</span>
+                </div>
+                <div className="mcp-tool-pill">
+                  <code>apply_clean_r6_blueprint</code>
+                  <span>Sintetiza Camisa + Pantalón R6 limpios al instante</span>
+                </div>
+                <div className="mcp-tool-pill">
+                  <code>draw_vector_layer</code>
+                  <span>Pinta trazos, encaje, recortes y detalles por capa</span>
+                </div>
+                <div className="mcp-tool-pill">
+                  <code>set_studio_options</code>
+                  <span>Cambia prenda, tono de piel, colores y limpia zonas</span>
+                </div>
+                <div className="mcp-tool-pill">
+                  <code>export_roblox_png</code>
+                  <span>Exporta el PNG final 585×559 listo para Roblox</span>
+                </div>
+              </div>
+
+              <ol className="mcp-steps-list">
+                <li>
+                  Mantén abierto <strong>BloxAtelier Studio (.exe)</strong> en
+                  tu PC (el puente local arranca automáticamente en{' '}
+                  <code>127.0.0.1:47821</code>).
+                </li>
+                <li>
+                  Haz clic en <strong>Copiar Config MCP (JSON)</strong> y pégala
+                  en la configuración de servidores MCP de Antigravity Desktop,
+                  Claude Desktop o Cursor (requiere Node.js en tu PC).
+                </li>
+                <li>
+                  Pídele a tu IA local: <em>"Usa BloxAtelier MCP para ver mi
+                  camisa actual y perfeccionar el encaje y sombreado R6"</em>.
+                </li>
+              </ol>
             </div>
           </div>
         </div>
