@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Box,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,6 +13,7 @@ import {
   Scan,
   Send,
   Settings2,
+  Shirt,
   Sparkles,
   UserCheck,
   Wand2,
@@ -39,6 +41,21 @@ import {
   sampleCharacterBodyColor,
   StylizedAnatomyOptions,
 } from '../engine/aiClothingEngine';
+import { scan3DModelFile, Scanned3DModelResult } from '../engine/model3DScanner';
+import {
+  analyzeOutfitBlueprint,
+  BOTTOM_STYLE_LABELS,
+  BottomGarmentStyle,
+  buildBlueprintSummary,
+  DetectedOutfitBlueprint,
+  NECKLINE_LABELS,
+  NecklineStyle,
+  SLEEVE_LABELS,
+  SleeveStyle,
+  synthesizeCleanR6Outfit,
+  UPPER_STYLE_LABELS,
+  UpperGarmentStyle,
+} from '../engine/outfitReconstructor';
 import { rgbToHex } from '../engine/colorUtils';
 
 type ZoneKey = 'torso' | 'rightLimb' | 'leftLimb';
@@ -156,10 +173,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<AIResponseResult | null>(null);
 
-  // --- DUAL-VIEW ANTHROPOMORPHIC 3D ADAPTER STATE ---
+  // --- DUAL-VIEW ANTHROPOMORPHIC & 3D MODEL (.GLB/.OBJ/.FBX) ADAPTER STATE ---
+  const model3DInputRef = useRef<HTMLInputElement>(null);
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  const [scanning3D, setScanning3D] = useState(false);
+  const [scanned3DInfo, setScanned3DInfo] = useState<Scanned3DModelResult | null>(null);
+  const [outfitBlueprint, setOutfitBlueprint] = useState<DetectedOutfitBlueprint | null>(null);
 
   const [frontImg, setFrontImg] = useState<HTMLImageElement | null>(null);
   const [frontDataUrl, setFrontDataUrl] = useState<string | null>(null);
@@ -345,6 +367,118 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     }
   };
 
+  const updateBlueprint = (patch: Partial<DetectedOutfitBlueprint>) => {
+    setOutfitBlueprint((prev) => {
+      if (!prev) return prev;
+      const merged: DetectedOutfitBlueprint = {
+        ...prev,
+        ...patch,
+        accessories: {
+          ...prev.accessories,
+          ...(patch.accessories || {}),
+        },
+      };
+      merged.summary = buildBlueprintSummary(merged);
+      return merged;
+    });
+  };
+
+  const handleSynthesizeCleanR6Outfit = () => {
+    if (!outfitBlueprint) return;
+    const bpToUse: DetectedOutfitBlueprint = {
+      ...outfitBlueprint,
+      bodyColor: anatomyOpts.bodyColor,
+    };
+    const { shirtCanvas, pantsCanvas } = synthesizeCleanR6Outfit(bpToUse);
+    const labelBase =
+      scanned3DInfo?.fileName.replace(/\.[^.]+$/, '') ||
+      frontName.replace(/\.[^.]+$/, '') ||
+      'Modelo 3D';
+
+    onApplyFullOutfitAdaptation({
+      shirtCanvas,
+      pantsCanvas,
+      label: `R6 Vector Limpio · ${labelBase}`,
+      addShading: false, // Clean synthesizer already renders crisp tailored fabric shading!
+      anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
+      dominantColor: bpToUse.primaryFabric,
+      accentColor: bpToUse.accentColor,
+      syncSkinColor: syncSkinToAvatar ? anatomyOpts.bodyColor : undefined,
+    });
+    onNotify(`Ropa R6 2D limpia creada: ${bpToUse.summary}`);
+  };
+
+  const handleUpload3DModel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setScanning3D(true);
+    setAiError(null);
+    try {
+      const scan = await scan3DModelFile(file);
+      setScanned3DInfo(scan);
+
+      const loadImage = (src: string) =>
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('No se pudo renderizar la vista del modelo 3D.'));
+          im.src = src;
+        });
+
+      const [fImg, bImg] = await Promise.all([
+        loadImage(scan.frontDataUrl),
+        loadImage(scan.backDataUrl),
+      ]);
+
+      setFrontImg(fImg);
+      setFrontDataUrl(scan.frontDataUrl);
+      setFrontName(`${file.name} (Frente)`);
+      setBackImg(bImg);
+      setBackDataUrl(scan.backDataUrl);
+      setBackName(`${file.name} (Espalda)`);
+      setPreviewSide('front');
+
+      const detFront = autoDetectCharacterRegions(
+        fImg,
+        scan.detectedPose,
+        garment,
+        18,
+        false
+      );
+      const detBack = autoDetectCharacterRegions(
+        bImg,
+        scan.detectedPose,
+        garment,
+        18,
+        true
+      );
+      setPoseMode(detFront.detectedPose);
+      setRegions(detFront.regions);
+      setBackRegions(detBack.regions);
+
+      const sampledBody = sampleCharacterBodyColor(fImg, detFront.regions.torso);
+      setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampledBody }));
+      if (syncSkinToAvatar) onSyncSkinColor(sampledBody);
+
+      const bp = analyzeOutfitBlueprint(
+        fImg,
+        detFront.regions,
+        detFront.detectedPose,
+        sampledBody,
+        scan.meshNames
+      );
+      setOutfitBlueprint(bp);
+      onNotify(
+        `Modelo 3D "${file.name}" escaneado (${scan.meshCount} mallas) · Ropa identificada: ${bp.summary}`
+      );
+    } catch (err: any) {
+      setAiError(err?.message || 'Error al cargar el modelo 3D (.glb/.obj/.fbx)');
+    } finally {
+      setScanning3D(false);
+    }
+  };
+
   const handleUploadView = (
     side: 'front' | 'back',
     e: React.ChangeEvent<HTMLInputElement>
@@ -357,6 +491,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const img = new Image();
       img.onload = () => {
         if (side === 'front') {
+          setScanned3DInfo(null);
           setFrontImg(img);
           setFrontDataUrl(dataUrl);
           setFrontName(file.name);
@@ -369,9 +504,17 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           }
           const sampledBody = sampleCharacterBodyColor(img, det.regions.torso);
           setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampledBody }));
-          onNotify(
-            `Vista Frontal cargada (pose ${det.detectedPose.toUpperCase()}, color corporal ${sampledBody.toUpperCase()})`
+          if (syncSkinToAvatar) onSyncSkinColor(sampledBody);
+
+          const bp = analyzeOutfitBlueprint(
+            img,
+            det.regions,
+            det.detectedPose,
+            sampledBody,
+            []
           );
+          setOutfitBlueprint(bp);
+          onNotify(`Ropa identificada: ${bp.summary}`);
         } else {
           setBackImg(img);
           setBackDataUrl(dataUrl);
@@ -593,9 +736,16 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const sampled = sampleCharacterBodyColor(frontImg, detFront.regions.torso);
       setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampled }));
       if (syncSkinToAvatar) onSyncSkinColor(sampled);
-      onNotify(
-        `Zonas ${backImg ? 'Frente + Espalda' : 'Frente'} y color corporal (${sampled.toUpperCase()}) detectados automáticamente`
+
+      const bp = analyzeOutfitBlueprint(
+        frontImg,
+        detFront.regions,
+        poseMode,
+        sampled,
+        scanned3DInfo?.meshNames || []
       );
+      setOutfitBlueprint(bp);
+      onNotify(`Ropa identificada: ${bp.summary}`);
       return;
     }
 
@@ -603,18 +753,17 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     setAiError(null);
     try {
       const imgs = backDataUrl ? [frontDataUrl, backDataUrl] : [frontDataUrl];
+      const meshHint = scanned3DInfo?.meshNames?.length
+        ? ` Mallas 3D detectadas: ${scanned3DInfo.meshNames.slice(0, 20).join(', ')}.`
+        : '';
       const res = await askClothingAI(
         config,
         `Inspecciona cuidadosamente ${
           backDataUrl
             ? 'AMBAS vistas (1ª imagen = Frente, 2ª imagen = Espalda)'
             : 'esta vista frontal'
-        } del modelo 3D (pose ${poseMode}) y encuentra las zonas más adecuadas y precisas para convertir su ropa a Roblox ${
-          garment === 'shirt' ? 'Camisa (torso + brazos)' : 'Pantalón (cadera + piernas)'
-        }. Devuelve en JSON: bodyColor (color exacto de piel/pelaje), primaryColor, secondaryColor, anatomyCalibration (cajas exactas 0..1 para la 1ª imagen Frente)${
-          backDataUrl
-            ? ', y backAnatomyCalibration (cajas exactas 0..1 para la 2ª imagen Espalda, donde rightLimb está al lado derecho de la imagen y leftLimb al izquierdo)'
-            : ''
+        } del modelo 3D (pose ${poseMode}).${meshHint} Identifica qué tipo de ropa usa y cómo es: devuelve en JSON "bodyColor", "outfitBlueprint" completo (upperStyle, neckline, sleeveStyle, bottomStyle, primaryFabric, secondaryFabric, trimColor, accentColor, shoeColor, cropHeight, gloveStartY, stockingStartY y accessories), "anatomyCalibration" (Frente)${
+          backDataUrl ? ' y "backAnatomyCalibration" (Espalda)' : ''
         }.`,
         garment,
         primaryColor,
@@ -648,14 +797,52 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         setAnatomyOpts((prev) => ({ ...prev, bodyColor: res.plan.bodyColor! }));
         if (syncSkinToAvatar) onSyncSkinColor(res.plan.bodyColor);
       }
+      if (res.plan.outfitBlueprint) {
+        const aiBp = res.plan.outfitBlueprint;
+        setOutfitBlueprint((prev) => {
+          const base =
+            prev ||
+            analyzeOutfitBlueprint(
+              frontImg,
+              regions,
+              poseMode,
+              res.plan.bodyColor || anatomyOpts.bodyColor,
+              scanned3DInfo?.meshNames || []
+            );
+          const merged: DetectedOutfitBlueprint = {
+            ...base,
+            upperStyle: (aiBp.upperStyle as UpperGarmentStyle) || base.upperStyle,
+            neckline: (aiBp.neckline as NecklineStyle) || base.neckline,
+            sleeveStyle: (aiBp.sleeveStyle as SleeveStyle) || base.sleeveStyle,
+            bottomStyle: (aiBp.bottomStyle as BottomGarmentStyle) || base.bottomStyle,
+            primaryFabric: aiBp.primaryFabric || res.plan.primaryColor || base.primaryFabric,
+            secondaryFabric: aiBp.secondaryFabric || res.plan.secondaryColor || base.secondaryFabric,
+            trimColor: aiBp.trimColor || base.trimColor,
+            accentColor: aiBp.accentColor || base.accentColor,
+            shoeColor: aiBp.shoeColor || base.shoeColor,
+            bodyColor: res.plan.bodyColor || base.bodyColor,
+            cropHeight:
+              typeof aiBp.cropHeight === 'number' ? aiBp.cropHeight : base.cropHeight,
+            gloveStartY:
+              typeof aiBp.gloveStartY === 'number' ? aiBp.gloveStartY : base.gloveStartY,
+            stockingStartY:
+              typeof aiBp.stockingStartY === 'number'
+                ? aiBp.stockingStartY
+                : base.stockingStartY,
+            accessories: {
+              ...base.accessories,
+              ...(aiBp.accessories || {}),
+            },
+            summary: '',
+          };
+          merged.summary = buildBlueprintSummary(merged);
+          return merged;
+        });
+      }
       setLastResult(res);
-      onNotify(
-        `${res.providerUsed} detectó las zonas óptimas (${
-          backDataUrl ? 'Frente + Espalda' : 'Frente'
-        })`
-      );
+      onNotify(`${res.providerUsed} identificó el tipo de ropa y las zonas óptimas`);
     } catch (err: any) {
-      setAiError(err?.message || 'Error al calibrar con la IA');
+      setAiError(err?.message || 'Error al analizar el modelo con la IA');
     } finally {
       setCalibratingVision(false);
     }
@@ -856,6 +1043,13 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
   return (
     <div className="ai-panel-wrap">
+      <input
+        ref={model3DInputRef}
+        type="file"
+        accept=".glb,.gltf,.obj,.fbx"
+        style={{ display: 'none' }}
+        onChange={handleUpload3DModel}
+      />
       <input
         ref={frontInputRef}
         type="file"
@@ -1087,33 +1281,50 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
       {aiError && <div className="ai-error-box">{aiError}</div>}
 
-      {/* ================= TAB 1: DUAL-VIEW 3D ANTHROPOMORPHIC -> ROBLOX 2D ADAPTER ================= */}
+      {/* ================= TAB 1: 3D MODEL SCANNER + OUTFIT RECOGNIZER -> CLEAN ROBLOX R6 2D ================= */}
       {subTab === 'adapt' && (
         <div className="section-block">
           <div className="section-title">
-            <span>Modelo 3D → Ropa Roblox 585×559</span>
+            <span>Modelo 3D → Ropa R6 2D (585×559)</span>
           </div>
           <p className="action-card-sub">
-            Sube frente y espalda de tu modelo 3D. Arrastra las cajas con clic derecho o usa la IA para buscar las zonas automáticamente.
+            Sube un archivo de modelo 3D (<strong>.GLB, .GLTF, .OBJ, .FBX</strong>) o capturas de Frente/Espalda. BloxAtelier identifica la ropa y la recrea limpia para R6 sin texturas rotas.
           </p>
 
-          {/* Dual Upload Buttons (Front + Back) */}
+          {/* Real 3D Model File Upload Button (.glb/.gltf/.obj/.fbx) */}
+          <button
+            className={`btn ${scanned3DInfo ? 'btn-amber' : 'btn-primary'}`}
+            disabled={scanning3D}
+            onClick={() => model3DInputRef.current?.click()}
+            title="Carga directamente un modelo 3D real para escanear frente, espalda, mallas y detectar su ropa automáticamente"
+          >
+            {scanning3D ? <Loader2 size={14} className="spin" /> : <Box size={14} />}
+            <span>
+              {scanning3D
+                ? 'Escaneando modelo 3D...'
+                : scanned3DInfo
+                ? `3D: ${scanned3DInfo.fileName.slice(0, 18)} (${scanned3DInfo.meshCount} mallas)`
+                : 'Subir Modelo 3D (.GLB / .OBJ / .FBX)'}
+            </span>
+          </button>
+
+          {/* Dual Image Upload Buttons (Front + Back PNG/JPG) */}
           <div className="pill-grid-2">
             <button
-              className={`btn ${frontImg ? 'btn-amber' : 'btn-primary'}`}
-              style={{ padding: '6px 7px', fontSize: 11 }}
+              className={`btn ${frontImg && !scanned3DInfo ? 'btn-amber' : 'btn-ghost'}`}
+              style={{ padding: '5px 7px', fontSize: 11 }}
               onClick={() => frontInputRef.current?.click()}
             >
-              <ImagePlus size={13} />
-              <span>{frontImg ? 'Frente ✓' : 'Subir Frente'}</span>
+              <ImagePlus size={12} />
+              <span>{frontImg ? 'Frente ✓' : 'Imagen Frente'}</span>
             </button>
             <button
-              className={`btn ${backImg ? 'btn-amber' : 'btn-ghost'}`}
-              style={{ padding: '6px 7px', fontSize: 11 }}
+              className={`btn ${backImg && !scanned3DInfo ? 'btn-amber' : 'btn-ghost'}`}
+              style={{ padding: '5px 7px', fontSize: 11 }}
               onClick={() => backInputRef.current?.click()}
             >
-              <ImagePlus size={13} />
-              <span>{backImg ? 'Espalda ✓' : 'Subir Espalda'}</span>
+              <ImagePlus size={12} />
+              <span>{backImg ? 'Espalda ✓' : 'Imagen Espalda'}</span>
             </button>
           </div>
 
@@ -1163,12 +1374,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 Clic der. o izq. en las cajas para mover · Esquina ■ para tamaño
               </div>
 
-              {/* Dual-View Automatic AI Zone Search Button */}
+              {/* Dual-View Automatic AI Clothing & Zone Identifier Button */}
               <button
                 className="btn btn-amber"
                 disabled={calibratingVision}
                 onClick={handleVisionCalibrate}
-                title="Analiza Frente y Espalda con la IA elegida (o escáner local) para ubicar automáticamente la mejor zona a convertir"
+                title="Analiza Frente y Espalda con la IA elegida (o escáner local) para identificar qué ropa usa el modelo y ajustar las zonas"
               >
                 {calibratingVision ? (
                   <Loader2 size={13} className="spin" />
@@ -1177,12 +1388,235 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 )}
                 <span>
                   {calibratingVision
-                    ? 'Analizando Frente y Espalda...'
-                    : backImg
-                    ? 'Buscar Zonas con IA (Frente + Espalda)'
-                    : 'Buscar Zonas Automáticas con IA'}
+                    ? 'Identificando ropa y zonas...'
+                    : 'Identificar Ropa y Zonas (IA / Escáner)'}
                 </span>
               </button>
+
+              {/* ================= IDENTIFIED OUTFIT BLUEPRINT & CLEAN VECTOR R6 BUILDER ================= */}
+              {outfitBlueprint && (
+                <div className="outfit-blueprint-card">
+                  <div className="section-title" style={{ marginBottom: 2 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Shirt size={12} className="accent-icon" />
+                      Ropa Identificada (Vector R6 Limpio)
+                    </span>
+                  </div>
+                  <p className="outfit-blueprint-summary">{outfitBlueprint.summary}</p>
+
+                  {/* Quick Editable Clothing Type Selectors */}
+                  <div className="blueprint-grid">
+                    <label className="blueprint-field">
+                      <span>Prenda superior</span>
+                      <select
+                        className="select-input"
+                        style={{ fontSize: 11, padding: '4px 6px' }}
+                        value={outfitBlueprint.upperStyle}
+                        onChange={(e) =>
+                          updateBlueprint({ upperStyle: e.target.value as UpperGarmentStyle })
+                        }
+                      >
+                        {(Object.keys(UPPER_STYLE_LABELS) as UpperGarmentStyle[]).map((k) => (
+                          <option key={k} value={k}>
+                            {UPPER_STYLE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="blueprint-field">
+                      <span>Cuello / Escote</span>
+                      <select
+                        className="select-input"
+                        style={{ fontSize: 11, padding: '4px 6px' }}
+                        value={outfitBlueprint.neckline}
+                        onChange={(e) =>
+                          updateBlueprint({ neckline: e.target.value as NecklineStyle })
+                        }
+                      >
+                        {(Object.keys(NECKLINE_LABELS) as NecklineStyle[]).map((k) => (
+                          <option key={k} value={k}>
+                            {NECKLINE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="blueprint-field">
+                      <span>Brazos / Mangas</span>
+                      <select
+                        className="select-input"
+                        style={{ fontSize: 11, padding: '4px 6px' }}
+                        value={outfitBlueprint.sleeveStyle}
+                        onChange={(e) =>
+                          updateBlueprint({ sleeveStyle: e.target.value as SleeveStyle })
+                        }
+                      >
+                        {(Object.keys(SLEEVE_LABELS) as SleeveStyle[]).map((k) => (
+                          <option key={k} value={k}>
+                            {SLEEVE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="blueprint-field">
+                      <span>Prenda inferior</span>
+                      <select
+                        className="select-input"
+                        style={{ fontSize: 11, padding: '4px 6px' }}
+                        value={outfitBlueprint.bottomStyle}
+                        onChange={(e) =>
+                          updateBlueprint({ bottomStyle: e.target.value as BottomGarmentStyle })
+                        }
+                      >
+                        {(Object.keys(BOTTOM_STYLE_LABELS) as BottomGarmentStyle[]).map((k) => (
+                          <option key={k} value={k}>
+                            {BOTTOM_STYLE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Extracted Fabric / Trim / Accent / Shoe Colors */}
+                  <div className="blueprint-colors-row">
+                    {(
+                      [
+                        ['primaryFabric', 'Tela 1'],
+                        ['secondaryFabric', 'Tela 2'],
+                        ['trimColor', 'Borde'],
+                        ['accentColor', 'Placa'],
+                        ['shoeColor', 'Botas'],
+                      ] as Array<
+                        [
+                          'primaryFabric' | 'secondaryFabric' | 'trimColor' | 'accentColor' | 'shoeColor',
+                          string
+                        ]
+                      >
+                    ).map(([key, lbl]) => (
+                      <label key={key} className="blueprint-swatch" title={lbl}>
+                        <input
+                          type="color"
+                          value={outfitBlueprint[key]}
+                          onChange={(e) => updateBlueprint({ [key]: e.target.value })}
+                        />
+                        <span
+                          className="blueprint-swatch-dot"
+                          style={{ backgroundColor: outfitBlueprint[key] }}
+                        />
+                        <span className="blueprint-swatch-lbl">{lbl}</span>
+                      </label>
+                    ))}
+                  </div>
+
+                  {/* Toggleable Detected Accessories Chips */}
+                  <div className="blueprint-chips">
+                    {(
+                      [
+                        ['bowTie', 'Moño'],
+                        ['collarTrim', 'Cuello'],
+                        ['chestBadge', 'Placa'],
+                        ['laceTrim', 'Encaje'],
+                        ['frontButtonsOrLace', 'Botones'],
+                        ['waistBelt', 'Cinturón'],
+                        ['thighGarters', 'Ligas'],
+                        ['bootsOrShoes', 'Botas'],
+                      ] as Array<[keyof DetectedOutfitBlueprint['accessories'], string]>
+                    ).map(([accKey, label]) => {
+                      const active = outfitBlueprint.accessories[accKey];
+                      return (
+                        <button
+                          key={accKey}
+                          type="button"
+                          className={`bp-chip ${active ? 'active' : ''}`}
+                          onClick={() =>
+                            updateBlueprint({
+                              accessories: {
+                                ...outfitBlueprint.accessories,
+                                [accKey]: !active,
+                              },
+                            })
+                          }
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick Height Controls for Gloves / Stockings / Top Crop */}
+                  {(outfitBlueprint.upperStyle === 'vest_corset' ||
+                    outfitBlueprint.upperStyle === 'crop_top') && (
+                    <div className="slider-row">
+                      <div className="slider-label">
+                        <span>Largo Torso</span>
+                        <strong>{Math.round(outfitBlueprint.cropHeight * 100)}%</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.58}
+                        max={1}
+                        step={0.02}
+                        value={outfitBlueprint.cropHeight}
+                        onChange={(e) =>
+                          updateBlueprint({ cropHeight: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {outfitBlueprint.sleeveStyle === 'long_gloves' && (
+                    <div className="slider-row">
+                      <div className="slider-label">
+                        <span>Inicio Guantes</span>
+                        <strong>{Math.round(outfitBlueprint.gloveStartY * 100)}%</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.16}
+                        max={0.72}
+                        step={0.02}
+                        value={outfitBlueprint.gloveStartY}
+                        onChange={(e) =>
+                          updateBlueprint({ gloveStartY: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {(outfitBlueprint.bottomStyle === 'shorts_stockings' ||
+                    outfitBlueprint.bottomStyle === 'skirt_socks') && (
+                    <div className="slider-row">
+                      <div className="slider-label">
+                        <span>Inicio Medias</span>
+                        <strong>{Math.round(outfitBlueprint.stockingStartY * 100)}%</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.18}
+                        max={0.72}
+                        step={0.02}
+                        value={outfitBlueprint.stockingStartY}
+                        onChange={(e) =>
+                          updateBlueprint({ stockingStartY: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {/* HERO ACTION: CLEAN VECTOR 2D ROBLOX R6 SYNTHESIZER (ZERO BUGS / ZERO SMEARS!) */}
+                  <button
+                    className="btn btn-primary"
+                    onClick={handleSynthesizeCleanR6Outfit}
+                    title="Crea Camisa y Pantalón 585×559 totalmente limpios en 2D vectorial para R6 sin pixeles estirados ni bordes rotos"
+                  >
+                    <Sparkles size={14} />
+                    <span>Crear Ropa R6 2D Limpia (Sin Bugs)</span>
+                  </button>
+                </div>
+              )}
 
               {/* Pose Selector (T-Pose rotates horizontal arms ±90°!) */}
               <div className="segmented-sm">

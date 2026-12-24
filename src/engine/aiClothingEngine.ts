@@ -244,6 +244,30 @@ export interface AIClothingPlan {
   stripesAccent?: boolean;
   anatomyCalibration?: Partial<AnatomicalRegions>;
   backAnatomyCalibration?: Partial<AnatomicalRegions>;
+  outfitBlueprint?: {
+    upperStyle?: string;
+    neckline?: string;
+    sleeveStyle?: string;
+    bottomStyle?: string;
+    primaryFabric?: string;
+    secondaryFabric?: string;
+    trimColor?: string;
+    accentColor?: string;
+    shoeColor?: string;
+    cropHeight?: number;
+    gloveStartY?: number;
+    stockingStartY?: number;
+    accessories?: Partial<{
+      bowTie: boolean;
+      collarTrim: boolean;
+      chestBadge: boolean;
+      laceTrim: boolean;
+      frontButtonsOrLace: boolean;
+      waistBelt: boolean;
+      thighGarters: boolean;
+      bootsOrShoes: boolean;
+    }>;
+  };
 }
 
 export interface AIResponseResult {
@@ -1168,16 +1192,26 @@ export function unwrapToBlockyR6(
         dst[i + 3] = Math.max(0, Math.round(a * (1 - cutFactor)));
       }
     }
+
+    // Crisp anti-halo pass: eliminate murky semi-transparent skin fringe pixels along clothing borders
+    for (let i = 0; i < dst.length; i += 4) {
+      const a = dst[i + 3];
+      if (a > 0 && a < 95) {
+        dst[i + 3] = 0;
+      } else if (a >= 185) {
+        dst[i + 3] = 255;
+      }
+    }
   }
 
   // Step 4: Optional 2D Roblox Crisp Style Polish (gentle unsharp mask + contrast boost on fabric)
   if (opts.polish2D) {
     const snap = new Uint8ClampedArray(dst);
-    const amount = 0.34;
+    const amount = 0.28;
     for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const idx = (y * W + x) * 4;
-        if (snap[idx + 3] < 140) continue;
+        if (snap[idx + 3] < 160) continue;
         for (let c = 0; c < 3; c++) {
           const center = snap[idx + c];
           const avg =
@@ -1187,8 +1221,7 @@ export function unwrapToBlockyR6(
               snap[(y * W + x + 1) * 4 + c]) *
             0.25;
           let sharp = center + (center - avg) * amount;
-          // Gentle 2D vibrancy/contrast lift
-          sharp = (sharp - 128) * 1.07 + 128;
+          sharp = (sharp - 128) * 1.05 + 128;
           dst[idx + c] = Math.max(0, Math.min(255, Math.round(sharp)));
         }
       }
@@ -1200,8 +1233,8 @@ export function unwrapToBlockyR6(
 }
 
 /**
- * Builds a seamless 360° side face by cross-fading the outer unwrapped edge of Front into the matching edge of Back.
- * Prevents any arm/head bleed and makes R6 cube sides wrap continuously!
+ * Builds a clean, smear-free 360° side face by averaging each row's outer edge color
+ * on Front and Back and smoothly interpolating horizontally across the side face!
  */
 function buildSeamlessSideCanvas(
   frontSrc: HTMLCanvasElement,
@@ -1215,30 +1248,79 @@ function buildSeamlessSideCanvas(
   c.width = destW;
   c.height = destH;
   const ctx = c.getContext('2d')!;
+  const outImg = ctx.createImageData(destW, destH);
+  const dst = outImg.data;
 
-  const stripW = Math.max(6, Math.min(16, Math.floor(frontSrc.width * 0.16)));
-  const fX = frontSide === 'left' ? 2 : Math.max(0, frontSrc.width - stripW - 2);
-  const bX = backSide === 'left' ? 2 : Math.max(0, backSrc.width - stripW - 2);
+  const fData = frontSrc
+    .getContext('2d')!
+    .getImageData(0, 0, frontSrc.width, frontSrc.height).data;
+  const bData = backSrc
+    .getContext('2d')!
+    .getImageData(0, 0, backSrc.width, backSrc.height).data;
 
-  const halfW = Math.ceil(destW / 2);
+  const sampleEdgeRow = (
+    data: Uint8ClampedArray,
+    w: number,
+    h: number,
+    yNorm: number,
+    side: 'left' | 'right'
+  ): [number, number, number, number] => {
+    const y = Math.max(0, Math.min(h - 1, Math.floor(yNorm * h)));
+    const startX = side === 'left' ? 3 : Math.max(0, w - 11);
+    const endX = side === 'left' ? Math.min(w - 1, 11) : Math.max(0, w - 3);
+    let r = 0,
+      g = 0,
+      b = 0,
+      a = 0,
+      cnt = 0;
+    for (let x = startX; x <= endX; x++) {
+      const i = (y * w + x) * 4;
+      a += data[i + 3];
+      if (data[i + 3] > 110) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        cnt++;
+      }
+    }
+    const avgA = a / Math.max(1, endX - startX + 1);
+    if (cnt === 0 || avgA < 90) return [0, 0, 0, 0];
+    return [r / cnt, g / cnt, b / cnt, 255];
+  };
 
-  // If frontSide is 'left', front edge sits on the RIGHT half of the side face (touching front face!)
-  // If frontSide is 'right', front edge sits on the LEFT half of the side face (touching front face!)
-  if (frontSide === 'left') {
-    // Back strip on left half, front strip on right half
-    ctx.drawImage(backSrc, bX, 0, stripW, backSrc.height, 0, 0, halfW + 4, destH);
-    ctx.drawImage(frontSrc, fX, 0, stripW, frontSrc.height, halfW - 4, 0, destW - halfW + 4, destH);
-  } else {
-    // Front strip on left half, back strip on right half
-    ctx.drawImage(frontSrc, fX, 0, stripW, frontSrc.height, 0, 0, halfW + 4, destH);
-    ctx.drawImage(backSrc, bX, 0, stripW, backSrc.height, halfW - 4, 0, destW - halfW + 4, destH);
+  for (let y = 0; y < destH; y++) {
+    const yn = y / Math.max(1, destH - 1);
+    const fCol = sampleEdgeRow(fData, frontSrc.width, frontSrc.height, yn, frontSide);
+    const bCol = sampleEdgeRow(bData, backSrc.width, backSrc.height, yn, backSide);
+    const leftCol = frontSide === 'left' ? bCol : fCol;
+    const rightCol = frontSide === 'left' ? fCol : bCol;
+
+    for (let x = 0; x < destW; x++) {
+      const t = x / Math.max(1, destW - 1);
+      const di = (y * destW + x) * 4;
+      const alpha = leftCol[3] * (1 - t) + rightCol[3] * t;
+      if (alpha < 110) {
+        dst[di] = dst[di + 1] = dst[di + 2] = dst[di + 3] = 0;
+      } else {
+        const w0 = (1 - t) * leftCol[3];
+        const w1 = t * rightCol[3];
+        const wt = w0 + w1 || 1;
+        // Subtle vertical depth shading across the side wall
+        const shade = 0.92 + 0.08 * Math.sin(t * Math.PI);
+        dst[di] = Math.round(((leftCol[0] * w0 + rightCol[0] * w1) / wt) * shade);
+        dst[di + 1] = Math.round(((leftCol[1] * w0 + rightCol[1] * w1) / wt) * shade);
+        dst[di + 2] = Math.round(((leftCol[2] * w0 + rightCol[2] * w1) / wt) * shade);
+        dst[di + 3] = 255;
+      }
+    }
   }
+  ctx.putImageData(outImg, 0, 0);
   return c;
 }
 
 /**
- * Builds a clean Top or Bottom cap face from top/bottom rows of Front & Back unwrapped faces
- * (NEVER copies head/neck bleed onto torso_up!).
+ * Builds a clean, solid Top or Bottom cap from the dominant edge fabric color
+ * (NEVER stretches noisy pixels or head/hand artifacts across ARRIBA / ABAJO / ARR / ABJ!).
  */
 function buildSeamlessCapCanvas(
   frontSrc: HTMLCanvasElement,
@@ -1251,19 +1333,35 @@ function buildSeamlessCapCanvas(
   c.width = destW;
   c.height = destH;
   const ctx = c.getContext('2d')!;
-  const stripH = Math.max(6, Math.min(14, Math.floor(frontSrc.height * 0.14)));
-  const fy = edge === 'top' ? 2 : Math.max(0, frontSrc.height - stripH - 2);
-  const by = edge === 'top' ? 2 : Math.max(0, backSrc.height - stripH - 2);
-  const halfH = Math.ceil(destH / 2);
 
-  // Front half meets bottom of UP cap (or top of DOWN cap)
-  if (edge === 'top') {
-    ctx.drawImage(backSrc, 0, by, backSrc.width, stripH, 0, 0, destW, halfH);
-    ctx.drawImage(frontSrc, 0, fy, frontSrc.width, stripH, 0, halfH, destW, destH - halfH);
-  } else {
-    ctx.drawImage(frontSrc, 0, fy, frontSrc.width, stripH, 0, 0, destW, halfH);
-    ctx.drawImage(backSrc, 0, by, backSrc.width, stripH, 0, halfH, destW, destH - halfH);
-  }
+  const sampleEdgeSolid = (src: HTMLCanvasElement): [number, number, number, number] => {
+    const y0 = edge === 'top' ? 3 : Math.max(0, src.height - 9);
+    const sh = Math.min(6, src.height - y0);
+    const d = src.getContext('2d')!.getImageData(0, y0, src.width, Math.max(1, sh)).data;
+    let r = 0,
+      g = 0,
+      b = 0,
+      cnt = 0;
+    const total = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 140) {
+        r += d[i];
+        g += d[i + 1];
+        b += d[i + 2];
+        cnt++;
+      }
+    }
+    if (cnt < total * 0.25) return [0, 0, 0, 0];
+    return [Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt), 255];
+  };
+
+  const fCol = sampleEdgeSolid(frontSrc);
+  const bCol = sampleEdgeSolid(backSrc);
+  const chosen = fCol[3] > 0 ? fCol : bCol;
+  if (chosen[3] === 0) return c;
+
+  ctx.fillStyle = `rgb(${chosen[0]}, ${chosen[1]}, ${chosen[2]})`;
+  ctx.fillRect(0, 0, destW, destH);
   return c;
 }
 
@@ -2020,10 +2118,34 @@ Responde SIEMPRE en JSON válido (sin texto fuera del JSON) con esta estructura 
       "torso": {"x":0.34,"y":0.32,"w":0.32,"h":0.25},
       "rightLimb": {"x":0.66,"y":0.33,"w":0.28,"h":0.08},
       "leftLimb": {"x":0.06,"y":0.33,"w":0.28,"h":0.08}
+    },
+    "outfitBlueprint": {
+      "upperStyle": "vest_corset"|"crop_top"|"hoodie"|"jacket"|"dress_shirt"|"tshirt"|"sweater",
+      "neckline": "collar_bow"|"sweetheart"|"v_neck"|"crew"|"collared"|"strapless",
+      "sleeveStyle": "long_gloves"|"long_sleeve"|"short_sleeve"|"off_shoulder"|"sleeveless",
+      "bottomStyle": "shorts_stockings"|"skirt_socks"|"jeans"|"cargo_pants"|"shorts",
+      "primaryFabric": "#rrggbb",
+      "secondaryFabric": "#rrggbb",
+      "trimColor": "#rrggbb",
+      "accentColor": "#rrggbb",
+      "shoeColor": "#rrggbb",
+      "cropHeight": 0.82,
+      "gloveStartY": 0.30,
+      "stockingStartY": 0.30,
+      "accessories": {
+        "bowTie": true,
+        "collarTrim": true,
+        "chestBadge": true,
+        "laceTrim": true,
+        "frontButtonsOrLace": true,
+        "waistBelt": false,
+        "thighGarters": false,
+        "bootsOrShoes": true
+      }
     }
   }
 }
-Omite campos que no necesites. Si recibes imágenes de un modelo 3D antropomórfico (1ª = Frente, 2ª = Espalda si existe), analiza AMBAS vistas y busca las zonas más precisas para convertir a ropa Roblox: devuelve "bodyColor" (color exacto de piel/pelaje), "anatomyCalibration" con cajas normalizadas (0..1) para la 1ª imagen (Frente: rightLimb está al lado IZQUIERDO de la imagen, leftLimb al lado DERECHO), y si hay 2ª imagen (Espalda), devuelve también "backAnatomyCalibration" con las cajas de la vista trasera (en Espalda, rightLimb está al lado DERECHO de la imagen y leftLimb al lado IZQUIERDO).`;
+Omite campos que no necesites. Si recibes imágenes de un modelo 3D (1ª = Frente, 2ª = Espalda si existe), identifica qué tipo de ropa usa y cómo es: devuelve "bodyColor", "outfitBlueprint" (tipo de prenda superior/inferior, cuello, mangas/guantes, colores de tela/bordes/zapatos y accesorios), "anatomyCalibration" (Frente) y "backAnatomyCalibration" (Espalda).`;
 
 function extractJsonBlock(text: string): any {
   const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();

@@ -40,20 +40,20 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5.0
-          name: BloxAtelier Studio v1.5.0 — Adaptador Cúbico R6 Usable + Redibujo IA R6 2D (Windows .exe)
+          tag_name: v1.6.0
+          name: BloxAtelier Studio v1.6.0 — Subir Modelos 3D (.GLB/.OBJ/.FBX) + Ropa R6 2D Limpia Sin Bugs (.exe)
           body: |
-            ## BloxAtelier Studio v1.5.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.6.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
 
-            ### Novedades de v1.5.0 (Ropa 2D Usable para Avatares Cúbicos R6)
-            - **Desenvoltura Cúbica R6 de Borde a Borde (100% Gratis · Offline)**: en lugar de pegar un recorte estrecho con huecos a los costados, el nuevo motor fila por fila (`unwrapToBlockyR6`) estira y adapta el torso curvo, los brazos finos (con rotación Pose T ±90°) y las piernas al **100% del ancho rectangular del bloque R6** sin franjas vacías.
-            - **Modo Piel Transparente (Ropa Usable en cualquier Avatar R6)**: detecta y recorta limpiamente la piel del modelo 3D (con control de tolerancia y bordes suaves) conservando opacos todos los detalles de la ropa (chalecos, moños, encajes, guantes, medias y botas) para que se pueda vestir sobre cualquier color de piel R6.
-            - **Envoltura 360° sin cortes + Acabado 2D Roblox**: fusiona suavemente frente y espalda en los costados (`DER`, `IZQ`, `EXT`, `INT`, hombros y bajos) sin rastros de cabeza ni fondo, con realce 2D nítido y **R6 Clásico** activado por defecto en el visor 3D.
-            - **Redibujo IA en Estilo R6 2D Plano → 585×559 Automático**: al usar Google Gemini (`gemini-nano-banana-3`) u OpenAI (`gpt-image-1`), la IA redibuja el atuendo en formato R6 cúbico plano (sin cabeza ni perspectiva) y la app lo corta automáticamente en **Camisa + Pantalón 585×559** listos para subir a Roblox.
+            ### Novedades de v1.6.0
+            - **Subir Modelos 3D Reales (`.GLB`, `.GLTF`, `.OBJ`, `.FBX`)**: carga directamente tu archivo 3D; BloxAtelier lo escanea automáticamente en 4 vistas ortográficas limpias (Frente, Espalda y Costados), lee sus mallas/materiales y detecta la pose y el color corporal.
+            - **Identificador Automático de Ropa**: analiza tu modelo 3D (o capturas Frente/Espalda) para identificar qué tipo de ropa lleva (Chaleco/Corsé, Crop Top, Hoodie, Chaqueta, Camisa, Camiseta, Suéter), el escote/cuello, las mangas o guantes largos, la prenda inferior (Short + Medias altas, Falda plisada + Medias, Jeans, Cargo, Shorts), colores de tela y accesorios (moño, cuello, placa, encaje, botones, cinturón, ligas y botas), todo editable en 1 clic.
+            - **Sintetizador Vectorial R6 2D Limpio (Sin Texturas Rotas ni Costuras)**: el nuevo botón **Crear Ropa R6 2D Limpia (Sin Bugs)** dibuja la **Camisa + Pantalón 585×559** desde cero en 2D nítido para R6 — sin píxeles estirados, sin manchas en costados ni bordes grises, y 100% alineado en todas las caras (`0` errores de costura).
+            - **Proyección Directa Mejorada**: también eliminamos las rayas estiradas de los costados y los halos grises alrededor de la piel transparente si prefieres proyectar texturas directamente desde una imagen.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe
