@@ -3,9 +3,9 @@ const http = require('http');
 const path = require('path');
 
 const URL = 'http://127.0.0.1:5173';
-const isWin = process.platform === 'win32';
+const projectRoot = path.join(__dirname, '..');
 
-function waitForServer(url, timeoutMs = 45000) {
+function waitForServer(url, timeoutMs = 60000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const check = () => {
@@ -36,27 +36,18 @@ function waitForServer(url, timeoutMs = 45000) {
   });
 }
 
-const viteBin = path.join(
-  __dirname,
-  '..',
-  'node_modules',
-  '.bin',
-  isWin ? 'vite.cmd' : 'vite'
-);
-const electronBin = path.join(
-  __dirname,
-  '..',
-  'node_modules',
-  '.bin',
-  isWin ? 'electron.cmd' : 'electron'
-);
+const viteEntry = path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+const electronExe = require('electron');
 
 console.log('[BloxAtelier] Iniciando servidor Vite en', URL, '...');
-const viteProc = spawn(viteBin, ['--host', '127.0.0.1', '--port', '5173'], {
-  stdio: 'inherit',
-  shell: isWin,
-  cwd: path.join(__dirname, '..'),
-});
+const viteProc = spawn(
+  process.execPath,
+  [viteEntry, '--host', '127.0.0.1', '--port', '5173'],
+  {
+    stdio: 'inherit',
+    cwd: projectRoot,
+  }
+);
 
 viteProc.on('error', (err) => {
   console.error('[BloxAtelier] Error al iniciar Vite:', err.message);
@@ -66,10 +57,9 @@ viteProc.on('error', (err) => {
 waitForServer(URL)
   .then(() => {
     console.log('[BloxAtelier] Vite listo. Abriendo ventana de escritorio Electron...');
-    const electronProc = spawn(electronBin, ['.'], {
+    const electronProc = spawn(electronExe, ['.'], {
       stdio: 'inherit',
-      shell: isWin,
-      cwd: path.join(__dirname, '..'),
+      cwd: projectRoot,
       env: {
         ...process.env,
         VITE_DEV_SERVER_URL: URL,
