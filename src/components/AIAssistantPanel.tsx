@@ -8,6 +8,7 @@ import {
   Layers,
   Loader2,
   Pipette,
+  RefreshCw,
   Scan,
   Send,
   Settings2,
@@ -28,12 +29,18 @@ import {
   autoDetectCharacterRegions,
   CharacterPoseMode,
   DEFAULT_AI_CONFIG,
+  fetchAvailableGeminiModels,
   generateRobloxTextureImageWithAI,
   getPoseAnatomyRegions,
+  migrateSavedAIConfig,
+  mirrorRegionsForBackView,
+  NormRect,
   sampleCharacterBodyColor,
   StylizedAnatomyOptions,
 } from '../engine/aiClothingEngine';
 import { rgbToHex } from '../engine/colorUtils';
+
+type ZoneKey = 'torso' | 'rightLimb' | 'leftLimb';
 
 interface AIAssistantPanelProps {
   garment: GarmentType;
@@ -86,6 +93,19 @@ const QUICK_PROMPTS_PANTS = [
   'Ponle bolsillos cargo, cinturón dorado y sombreado realista',
 ];
 
+function getPreviewImageRect(
+  cw: number,
+  ch: number,
+  img: HTMLImageElement
+): { ox: number; oy: number; dw: number; dh: number } {
+  const scale = Math.min(cw / img.width, ch / img.height);
+  const dw = img.width * scale;
+  const dh = img.height * scale;
+  const ox = (cw - dw) / 2;
+  const oy = (ch - dh) / 2;
+  return { ox, oy, dw, dh };
+}
+
 export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   garment,
   primaryColor,
@@ -103,16 +123,19 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [subTab, setSubTab] = useState<AISubTab>('adapt');
   const [showProviderSettings, setShowProviderSettings] = useState(false);
 
-  // Persisted AI Provider Settings (stored locally on user's PC!)
+  // Persisted AI Provider Settings (auto-migrates deprecated Gemini 2.5 IDs to 3.5/Nano Banana 3)
   const [config, setConfig] = useState<AIProviderConfig>(() => {
     try {
       const raw = localStorage.getItem('bloxatelier_ai_config');
-      if (raw) return { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
+      if (raw) return migrateSavedAIConfig(JSON.parse(raw));
     } catch {
       // ignore
     }
     return DEFAULT_AI_CONFIG;
   });
+
+  const [liveGeminiModels, setLiveGeminiModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
 
   useEffect(() => {
     try {
@@ -150,8 +173,22 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [regions, setRegions] = useState<AnatomicalRegions>(() =>
     getPoseAnatomyRegions('t-pose', garment)
   );
+  const [backRegions, setBackRegions] = useState<AnatomicalRegions>(() =>
+    mirrorRegionsForBackView(getPoseAnatomyRegions('t-pose', garment))
+  );
+  const [selectedZone, setSelectedZone] = useState<ZoneKey>('torso');
+  const [previewCursor, setPreviewCursor] = useState<string>('grab');
+  const dragBoxRef = useRef<{
+    mode: 'move' | 'resize';
+    zone: ZoneKey;
+    side: 'front' | 'back';
+    startNx: number;
+    startNy: number;
+    origRect: NormRect;
+  } | null>(null);
+
   const [removeBg, setRemoveBg] = useState(true);
-  const [bgTolerance, setBgTolerance] = useState(34);
+  const [bgTolerance, setBgTolerance] = useState(22);
   const [autoWrapSides, setAutoWrapSides] = useState(true);
   const [mirrorLimbs, setMirrorLimbs] = useState(false);
   const [addAutoShading, setAddAutoShading] = useState(true);
@@ -175,17 +212,40 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     intensity: 0.72,
   });
 
+  // Active regions for whichever side (Front or Back) is currently displayed
+  const activeRegions = previewSide === 'back' && backImg ? backRegions : regions;
+  const setActiveRegions = (
+    updater: (prev: AnatomicalRegions) => AnatomicalRegions
+  ) => {
+    if (previewSide === 'back' && backImg) {
+      setBackRegions(updater);
+    } else {
+      setRegions(updater);
+    }
+  };
+
   // Recalculate default anatomical boxes when switching Shirt <-> Pants or Pose
   useEffect(() => {
-    if (frontImg) {
-      const det = autoDetectCharacterRegions(frontImg, poseMode, garment, bgTolerance);
-      setRegions(det.regions);
+    const nextFront = frontImg
+      ? autoDetectCharacterRegions(frontImg, poseMode, garment, bgTolerance, false).regions
+      : getPoseAnatomyRegions(poseMode, garment);
+    setRegions(nextFront);
+
+    if (backImg) {
+      const nextBack = autoDetectCharacterRegions(
+        backImg,
+        poseMode,
+        garment,
+        bgTolerance,
+        true
+      ).regions;
+      setBackRegions(nextBack);
     } else {
-      setRegions(getPoseAnatomyRegions(poseMode, garment));
+      setBackRegions(mirrorRegionsForBackView(nextFront));
     }
   }, [garment, poseMode]);
 
-  // Draw annotated anatomical preview over Front or Back reference image
+  // Draw annotated interactive anatomical boxes over Front or Back reference image
   useEffect(() => {
     const c = previewCanvasRef.current;
     const activeImg = previewSide === 'back' && backImg ? backImg : frontImg;
@@ -197,44 +257,43 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const ch = c.height;
     ctx.clearRect(0, 0, cw, ch);
 
-    const scale = Math.min(cw / activeImg.width, ch / activeImg.height);
-    const dw = activeImg.width * scale;
-    const dh = activeImg.height * scale;
-    const ox = (cw - dw) / 2;
-    const oy = (ch - dh) / 2;
-
+    const { ox, oy, dw, dh } = getPreviewImageRect(cw, ch, activeImg);
     ctx.drawImage(activeImg, ox, oy, dw, dh);
 
-    const drawZone = (
-      rect: { x: number; y: number; w: number; h: number },
-      color: string,
-      label: string
-    ) => {
-      const rNorm =
-        previewSide === 'back'
-          ? { x: Math.max(0, 1 - rect.x - rect.w), y: rect.y, w: rect.w, h: rect.h }
-          : rect;
-      const rx = ox + rNorm.x * dw;
-      const ry = oy + rNorm.y * dh;
-      const rw = rNorm.w * dw;
-      const rh = rNorm.h * dh;
-      ctx.fillStyle = color + '28';
+    const drawZone = (zone: ZoneKey, rect: NormRect, color: string, label: string) => {
+      const rx = ox + rect.x * dw;
+      const ry = oy + rect.y * dh;
+      const rw = rect.w * dw;
+      const rh = rect.h * dh;
+      const isSelected = selectedZone === zone;
+
+      ctx.fillStyle = color + (isSelected ? '38' : '22');
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = isSelected ? 2.4 : 1.6;
       ctx.strokeRect(rx, ry, rw, rh);
 
-      ctx.fillStyle = '#0f1114cc';
+      // Label tag
+      ctx.fillStyle = '#0f1114d9';
       ctx.fillRect(rx, ry, Math.min(rw, 52), 13);
       ctx.fillStyle = color;
       ctx.font = '700 8.5px "JetBrains Mono", monospace';
       ctx.fillText(label, rx + 3, ry + 9.5);
+
+      // Visible bottom-right resize corner handle
+      const hs = isSelected ? 8 : 6;
+      ctx.fillStyle = color;
+      ctx.fillRect(rx + rw - hs / 2, ry + rh - hs / 2, hs, hs);
+      ctx.strokeStyle = '#0f1114';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(rx + rw - hs / 2, ry + rh - hs / 2, hs, hs);
     };
 
-    drawZone(regions.torso, '#38bdf8', garment === 'shirt' ? 'TORSO' : 'CADERA');
-    drawZone(regions.rightLimb, '#fbbf24', garment === 'shirt' ? 'B.DER' : 'P.DER');
-    drawZone(regions.leftLimb, '#34d399', garment === 'shirt' ? 'B.IZQ' : 'P.IZQ');
-  }, [frontImg, backImg, previewSide, regions, garment]);
+    const shown = previewSide === 'back' && backImg ? backRegions : regions;
+    drawZone('torso', shown.torso, '#38bdf8', garment === 'shirt' ? 'TORSO' : 'CADERA');
+    drawZone('rightLimb', shown.rightLimb, '#fbbf24', garment === 'shirt' ? 'B.DER' : 'P.DER');
+    drawZone('leftLimb', shown.leftLimb, '#34d399', garment === 'shirt' ? 'B.IZQ' : 'P.IZQ');
+  }, [frontImg, backImg, previewSide, regions, backRegions, garment, selectedZone]);
 
   const handleSelectProvider = (id: AIProviderId) => {
     const meta = AI_PROVIDERS.find((p) => p.id === id) ?? AI_PROVIDERS[0];
@@ -243,17 +302,41 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       provider: id,
       model: meta.defaultModel,
       baseUrl: meta.defaultBaseUrl,
-      imageModel:
-        id === 'gemini'
-          ? 'gemini-2.5-flash-image'
-          : id === 'openai'
-          ? 'gpt-image-1'
-          : prev.imageModel,
+      imageModel: meta.defaultImageModel ?? prev.imageModel,
     }));
     if (id !== 'local') {
       setShowProviderSettings(true);
     }
     setAiError(null);
+  };
+
+  const handleDetectGeminiModels = async () => {
+    if (!config.apiKey.trim()) {
+      setAiError('Ingresa primero tu API Key de Google Gemini para detectar modelos disponibles.');
+      return;
+    }
+    setLoadingModels(true);
+    setAiError(null);
+    try {
+      const models = await fetchAvailableGeminiModels(config.apiKey);
+      if (models.length === 0) {
+        setAiError('No se encontraron modelos Gemini compatibles en esta API Key.');
+      } else {
+        setLiveGeminiModels(models);
+        // Auto-select first modern flash model if current model isn't in live list
+        if (!models.includes(config.model)) {
+          const preferred =
+            models.find((m) => m.includes('3.5-flash') || m.includes('3.8-flash') || m.includes('flash')) ||
+            models[0];
+          setConfig((prev) => ({ ...prev, model: preferred }));
+        }
+        onNotify(`Detectados ${models.length} modelos activos en tu cuenta Gemini`);
+      }
+    } catch (err: any) {
+      setAiError(err?.message || 'Error al listar modelos de Gemini');
+    } finally {
+      setLoadingModels(false);
+    }
   };
 
   const handleUploadView = (
@@ -272,9 +355,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           setFrontDataUrl(dataUrl);
           setFrontName(file.name);
           setPreviewSide('front');
-          const det = autoDetectCharacterRegions(img, poseMode, garment, bgTolerance);
+          const det = autoDetectCharacterRegions(img, poseMode, garment, bgTolerance, false);
           setPoseMode(det.detectedPose);
           setRegions(det.regions);
+          if (!backImg) {
+            setBackRegions(mirrorRegionsForBackView(det.regions));
+          }
           const sampledBody = sampleCharacterBodyColor(img, det.regions.torso);
           setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampledBody }));
           onNotify(
@@ -285,7 +371,9 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           setBackDataUrl(dataUrl);
           setBackName(file.name);
           setPreviewSide('back');
-          onNotify(`Vista Trasera "${file.name}" cargada para espalda y parte atrás`);
+          const backDet = autoDetectCharacterRegions(img, poseMode, garment, bgTolerance, true);
+          setBackRegions(backDet.regions);
+          onNotify(`Vista Trasera "${file.name}" cargada y calibrada (arrastra cajas con clic der.)`);
         }
       };
       img.src = dataUrl;
@@ -294,20 +382,159 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     e.target.value = '';
   };
 
-  const handlePreviewClickEyedropper = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!pickingBodyColor) return;
+  // Hit-test preview canvas for resize handles & box interiors
+  const hitTestPreview = (
+    clientX: number,
+    clientY: number
+  ): {
+    nx: number;
+    ny: number;
+    px: number;
+    py: number;
+    hit: { zone: ZoneKey; mode: 'move' | 'resize' } | null;
+  } | null => {
+    const c = previewCanvasRef.current;
+    const activeImg = previewSide === 'back' && backImg ? backImg : frontImg;
+    if (!c || !activeImg) return null;
+
+    const rect = c.getBoundingClientRect();
+    const px = ((clientX - rect.left) / rect.width) * c.width;
+    const py = ((clientY - rect.top) / rect.height) * c.height;
+    const { ox, oy, dw, dh } = getPreviewImageRect(c.width, c.height, activeImg);
+    const nx = (px - ox) / dw;
+    const ny = (py - oy) / dh;
+
+    const shown = previewSide === 'back' && backImg ? backRegions : regions;
+    const order: ZoneKey[] = ['rightLimb', 'leftLimb', 'torso'];
+
+    // 1. Check bottom-right corner handles first (11px hit radius)
+    for (const z of order) {
+      const r = shown[z];
+      const hx = ox + (r.x + r.w) * dw;
+      const hy = oy + (r.y + r.h) * dh;
+      if (Math.hypot(px - hx, py - hy) <= 11) {
+        return { nx, ny, px, py, hit: { zone: z, mode: 'resize' } };
+      }
+    }
+
+    // 2. Check box interiors for moving
+    for (const z of order) {
+      const r = shown[z];
+      const rx = ox + r.x * dw;
+      const ry = oy + r.y * dh;
+      const rw = r.w * dw;
+      const rh = r.h * dh;
+      if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) {
+        return { nx, ny, px, py, hit: { zone: z, mode: 'move' } };
+      }
+    }
+
+    return { nx, ny, px, py, hit: null };
+  };
+
+  const handlePreviewPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const c = previewCanvasRef.current;
     if (!c) return;
-    const rect = c.getBoundingClientRect();
-    const px = Math.floor(((e.clientX - rect.left) / rect.width) * c.width);
-    const py = Math.floor(((e.clientY - rect.top) / rect.height) * c.height);
-    const data = c.getContext('2d')!.getImageData(px, py, 1, 1).data;
-    if (data[3] > 20) {
-      const hex = rgbToHex(data[0], data[1], data[2]);
-      setAnatomyOpts((prev) => ({ ...prev, bodyColor: hex }));
-      if (syncSkinToAvatar) onSyncSkinColor(hex);
-      setPickingBodyColor(false);
-      onNotify(`Color corporal capturado: ${hex.toUpperCase()}`);
+
+    // Eyedropper mode (left click picks exact body/skin color)
+    if (pickingBodyColor && e.button === 0) {
+      const rect = c.getBoundingClientRect();
+      const px = Math.floor(((e.clientX - rect.left) / rect.width) * c.width);
+      const py = Math.floor(((e.clientY - rect.top) / rect.height) * c.height);
+      const data = c.getContext('2d')!.getImageData(px, py, 1, 1).data;
+      if (data[3] > 20) {
+        const hex = rgbToHex(data[0], data[1], data[2]);
+        setAnatomyOpts((prev) => ({ ...prev, bodyColor: hex }));
+        if (syncSkinToAvatar) onSyncSkinColor(hex);
+        setPickingBodyColor(false);
+        onNotify(`Color corporal capturado: ${hex.toUpperCase()}`);
+      }
+      return;
+    }
+
+    // Allow BOTH Right-Click (e.button === 2) AND Left-Click (e.button === 0) to drag & resize boxes!
+    if (e.button !== 0 && e.button !== 2) return;
+    const res = hitTestPreview(e.clientX, e.clientY);
+    if (!res?.hit) return;
+
+    e.preventDefault();
+    const activeSide: 'front' | 'back' = previewSide === 'back' && backImg ? 'back' : 'front';
+    const currentSet = activeSide === 'back' ? backRegions : regions;
+    const orig = currentSet[res.hit.zone];
+
+    setSelectedZone(res.hit.zone);
+    dragBoxRef.current = {
+      mode: res.hit.mode,
+      zone: res.hit.zone,
+      side: activeSide,
+      startNx: res.nx,
+      startNy: res.ny,
+      origRect: { ...orig },
+    };
+    setPreviewCursor(res.hit.mode === 'resize' ? 'nwse-resize' : 'grabbing');
+    try {
+      c.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+  };
+
+  const handlePreviewPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pickingBodyColor) {
+      setPreviewCursor('crosshair');
+      return;
+    }
+
+    const drag = dragBoxRef.current;
+    const res = hitTestPreview(e.clientX, e.clientY);
+    if (!res) return;
+
+    if (!drag) {
+      if (res.hit?.mode === 'resize') setPreviewCursor('nwse-resize');
+      else if (res.hit?.mode === 'move') setPreviewCursor('grab');
+      else setPreviewCursor('default');
+      return;
+    }
+
+    const dx = res.nx - drag.startNx;
+    const dy = res.ny - drag.startNy;
+    const orig = drag.origRect;
+
+    const updatedRect: NormRect =
+      drag.mode === 'move'
+        ? {
+            x: Math.max(0, Math.min(1 - orig.w, orig.x + dx)),
+            y: Math.max(0, Math.min(1 - orig.h, orig.y + dy)),
+            w: orig.w,
+            h: orig.h,
+          }
+        : {
+            x: orig.x,
+            y: orig.y,
+            w: Math.max(0.05, Math.min(1 - orig.x, orig.w + dx)),
+            h: Math.max(0.04, Math.min(1 - orig.y, orig.h + dy)),
+          };
+
+    const applyUpdate = (prev: AnatomicalRegions): AnatomicalRegions => ({
+      ...prev,
+      [drag.zone]: updatedRect,
+    });
+
+    if (drag.side === 'back') {
+      setBackRegions(applyUpdate);
+    } else {
+      setRegions(applyUpdate);
+    }
+  };
+
+  const handlePreviewPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragBoxRef.current) return;
+    dragBoxRef.current = null;
+    setPreviewCursor('grab');
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
   };
 
@@ -323,6 +550,9 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       }
       if (frontDataUrl && config.provider !== 'local') {
         imgs.push(frontDataUrl);
+      }
+      if (backDataUrl && config.provider !== 'local') {
+        imgs.push(backDataUrl);
       }
       const res = await askClothingAI(
         config,
@@ -346,12 +576,20 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const handleVisionCalibrate = async () => {
     if (!frontImg || !frontDataUrl) return;
     if (config.provider === 'local' || !activeProviderMeta.supportsVision) {
-      const det = autoDetectCharacterRegions(frontImg, poseMode, garment, bgTolerance);
-      setRegions(det.regions);
-      const sampled = sampleCharacterBodyColor(frontImg, det.regions.torso);
+      const detFront = autoDetectCharacterRegions(frontImg, poseMode, garment, bgTolerance, false);
+      setRegions(detFront.regions);
+      if (backImg) {
+        const detBack = autoDetectCharacterRegions(backImg, poseMode, garment, bgTolerance, true);
+        setBackRegions(detBack.regions);
+      } else {
+        setBackRegions(mirrorRegionsForBackView(detFront.regions));
+      }
+      const sampled = sampleCharacterBodyColor(frontImg, detFront.regions.torso);
       setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampled }));
       if (syncSkinToAvatar) onSyncSkinColor(sampled);
-      onNotify(`Zonas y color corporal (${sampled.toUpperCase()}) calibrados`);
+      onNotify(
+        `Zonas ${backImg ? 'Frente + Espalda' : 'Frente'} y color corporal (${sampled.toUpperCase()}) detectados automáticamente`
+      );
       return;
     }
 
@@ -361,21 +599,43 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const imgs = backDataUrl ? [frontDataUrl, backDataUrl] : [frontDataUrl];
       const res = await askClothingAI(
         config,
-        `Analiza este modelo 3D antropomórfico (${
-          backDataUrl ? 'vista frontal y trasera' : 'vista frontal'
-        }, pose ${poseMode}). Devuelve en JSON: bodyColor (tono exacto de piel/pelaje), primaryColor, secondaryColor, y anatomyCalibration con cajas normalizadas (0..1) de torso y ${
-          garment === 'shirt' ? 'brazos' : 'piernas'
-        } en la vista frontal.`,
+        `Inspecciona cuidadosamente ${
+          backDataUrl
+            ? 'AMBAS vistas (1ª imagen = Frente, 2ª imagen = Espalda)'
+            : 'esta vista frontal'
+        } del modelo 3D (pose ${poseMode}) y encuentra las zonas más adecuadas y precisas para convertir su ropa a Roblox ${
+          garment === 'shirt' ? 'Camisa (torso + brazos)' : 'Pantalón (cadera + piernas)'
+        }. Devuelve en JSON: bodyColor (color exacto de piel/pelaje), primaryColor, secondaryColor, anatomyCalibration (cajas exactas 0..1 para la 1ª imagen Frente)${
+          backDataUrl
+            ? ', y backAnatomyCalibration (cajas exactas 0..1 para la 2ª imagen Espalda, donde rightLimb está al lado derecho de la imagen y leftLimb al izquierdo)'
+            : ''
+        }.`,
         garment,
         primaryColor,
         secondaryColor,
         imgs
       );
       if (res.plan.anatomyCalibration) {
-        setRegions((prev) => ({
-          torso: res.plan.anatomyCalibration?.torso ?? prev.torso,
-          rightLimb: res.plan.anatomyCalibration?.rightLimb ?? prev.rightLimb,
-          leftLimb: res.plan.anatomyCalibration?.leftLimb ?? prev.leftLimb,
+        const nextFront: AnatomicalRegions = {
+          torso: res.plan.anatomyCalibration.torso ?? regions.torso,
+          rightLimb: res.plan.anatomyCalibration.rightLimb ?? regions.rightLimb,
+          leftLimb: res.plan.anatomyCalibration.leftLimb ?? regions.leftLimb,
+        };
+        setRegions(nextFront);
+        if (res.plan.backAnatomyCalibration) {
+          setBackRegions({
+            torso: res.plan.backAnatomyCalibration.torso ?? backRegions.torso,
+            rightLimb: res.plan.backAnatomyCalibration.rightLimb ?? backRegions.rightLimb,
+            leftLimb: res.plan.backAnatomyCalibration.leftLimb ?? backRegions.leftLimb,
+          });
+        } else if (!backImg) {
+          setBackRegions(mirrorRegionsForBackView(nextFront));
+        }
+      } else if (res.plan.backAnatomyCalibration) {
+        setBackRegions((prev) => ({
+          torso: res.plan.backAnatomyCalibration?.torso ?? prev.torso,
+          rightLimb: res.plan.backAnatomyCalibration?.rightLimb ?? prev.rightLimb,
+          leftLimb: res.plan.backAnatomyCalibration?.leftLimb ?? prev.leftLimb,
         }));
       }
       if (res.plan.bodyColor) {
@@ -383,7 +643,11 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         if (syncSkinToAvatar) onSyncSkinColor(res.plan.bodyColor);
       }
       setLastResult(res);
-      onNotify(`${res.providerUsed} calibró zonas y color corporal`);
+      onNotify(
+        `${res.providerUsed} detectó las zonas óptimas (${
+          backDataUrl ? 'Frente + Espalda' : 'Frente'
+        })`
+      );
     } catch (err: any) {
       setAiError(err?.message || 'Error al calibrar con la IA');
     } finally {
@@ -407,6 +671,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         cleanCollar,
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
+        backRegions: backImg ? backRegions : null,
       }
     );
     onApplyAdaptedGarment(
@@ -428,11 +693,22 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const shirtRegions =
       garment === 'shirt'
         ? regions
-        : autoDetectCharacterRegions(frontImg, poseMode, 'shirt', bgTolerance).regions;
+        : autoDetectCharacterRegions(frontImg, poseMode, 'shirt', bgTolerance, false).regions;
     const pantsRegions =
       garment === 'pants'
         ? regions
-        : autoDetectCharacterRegions(frontImg, poseMode, 'pants', bgTolerance).regions;
+        : autoDetectCharacterRegions(frontImg, poseMode, 'pants', bgTolerance, false).regions;
+
+    const shirtBackRegions = backImg
+      ? garment === 'shirt'
+        ? backRegions
+        : autoDetectCharacterRegions(backImg, poseMode, 'shirt', bgTolerance, true).regions
+      : null;
+    const pantsBackRegions = backImg
+      ? garment === 'pants'
+        ? backRegions
+        : autoDetectCharacterRegions(backImg, poseMode, 'pants', bgTolerance, true).regions
+      : null;
 
     const shirtAdapted = adaptDualView3DToRobloxUV(
       frontImg,
@@ -448,6 +724,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         cleanCollar,
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
+        backRegions: shirtBackRegions,
       }
     );
 
@@ -465,6 +742,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         cleanCollar: false,
         respectBodyColor: true,
         bodyColor: anatomyOpts.bodyColor,
+        backRegions: pantsBackRegions,
       }
     );
 
@@ -502,28 +780,31 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     }
   };
 
-  const shiftTorso = (patch: Partial<AnatomicalRegions['torso']>) => {
-    setRegions((prev) => {
-      const nextTorso = { ...prev.torso, ...patch };
-      const limbW = prev.rightLimb.w;
-      const isTPose = garment === 'shirt' && poseMode === 't-pose';
+  const updateSelectedZone = (patch: Partial<NormRect>) => {
+    setActiveRegions((prev) => {
+      const cur = prev[selectedZone];
+      const next: NormRect = {
+        x: Math.max(0, Math.min(0.95, patch.x ?? cur.x)),
+        y: Math.max(0, Math.min(0.95, patch.y ?? cur.y)),
+        w: Math.max(0.05, Math.min(1, patch.w ?? cur.w)),
+        h: Math.max(0.04, Math.min(1, patch.h ?? cur.h)),
+      };
+      next.x = Math.min(next.x, 1 - next.w);
+      next.y = Math.min(next.y, 1 - next.h);
       return {
-        torso: nextTorso,
-        rightLimb: {
-          ...prev.rightLimb,
-          x: Math.max(0, nextTorso.x - limbW),
-          y: isTPose ? nextTorso.y + 0.01 : nextTorso.y,
-          h: isTPose ? prev.rightLimb.h : nextTorso.h,
-        },
-        leftLimb: {
-          ...prev.leftLimb,
-          x: Math.min(1 - limbW, nextTorso.x + nextTorso.w),
-          y: isTPose ? nextTorso.y + 0.01 : nextTorso.y,
-          h: isTPose ? prev.leftLimb.h : nextTorso.h,
-        },
+        ...prev,
+        [selectedZone]: next,
       };
     });
   };
+
+  const activeZoneRect = activeRegions[selectedZone];
+  const mergedModelPresets = Array.from(
+    new Set([
+      ...(activeProviderMeta.modelPresets || []),
+      ...(config.provider === 'gemini' ? liveGeminiModels : []),
+    ])
+  );
 
   const quickPrompts =
     garment === 'shirt' ? QUICK_PROMPTS_SHIRT : QUICK_PROMPTS_PANTS;
@@ -597,13 +878,53 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             <p className="action-card-sub">{activeProviderMeta.hint}</p>
             {config.provider !== 'local' && (
               <>
-                <label className="slider-label">
+                <div className="slider-label">
                   <span>Modelo Texto / Visión</span>
-                </label>
+                  {config.provider === 'gemini' && (
+                    <button
+                      type="button"
+                      className="btn-link-mini"
+                      disabled={loadingModels}
+                      onClick={handleDetectGeminiModels}
+                      title="Consultar en vivo qué modelos Gemini están activos en tu API Key"
+                    >
+                      {loadingModels ? (
+                        <Loader2 size={10} className="spin" />
+                      ) : (
+                        <RefreshCw size={10} />
+                      )}
+                      <span>Detectar modelos</span>
+                    </button>
+                  )}
+                </div>
+
+                {mergedModelPresets.length > 0 && (
+                  <select
+                    className="select-input mono-input"
+                    style={{ fontSize: 11 }}
+                    value={
+                      mergedModelPresets.includes(config.model) ? config.model : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') {
+                        setConfig((prev) => ({ ...prev, model: e.target.value }));
+                      }
+                    }}
+                  >
+                    {mergedModelPresets.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__custom__">Personalizado (escribir abajo)...</option>
+                  </select>
+                )}
+
                 <input
                   type="text"
                   className="text-input mono-input"
                   value={config.model}
+                  placeholder={activeProviderMeta.defaultModel}
                   onChange={(e) =>
                     setConfig((prev) => ({ ...prev, model: e.target.value }))
                   }
@@ -614,11 +935,37 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                     <label className="slider-label">
                       <span>Modelo Generador de Imagen</span>
                     </label>
+                    {activeProviderMeta.imageModelPresets && (
+                      <select
+                        className="select-input mono-input"
+                        style={{ fontSize: 11 }}
+                        value={
+                          activeProviderMeta.imageModelPresets.includes(config.imageModel)
+                            ? config.imageModel
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== '__custom__') {
+                            setConfig((prev) => ({ ...prev, imageModel: e.target.value }));
+                          }
+                        }}
+                      >
+                        {activeProviderMeta.imageModelPresets.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">Personalizado (escribir abajo)...</option>
+                      </select>
+                    )}
                     <input
                       type="text"
                       className="text-input mono-input"
                       value={config.imageModel}
-                      placeholder="gemini-2.5-flash-image / gpt-image-1"
+                      placeholder={
+                        activeProviderMeta.defaultImageModel ||
+                        'gemini-nano-banana-3 / gpt-image-1'
+                      }
                       onChange={(e) =>
                         setConfig((prev) => ({
                           ...prev,
@@ -702,7 +1049,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             <span>Modelo 3D → Ropa Roblox 585×559</span>
           </div>
           <p className="action-card-sub">
-            Sube la vista frontal y trasera de tu modelo 3D (Pose T, Pose A o normal) para pasarlo a Camisa y Pantalón con color corporal y detalles.
+            Sube frente y espalda de tu modelo 3D. Arrastra las cajas con clic derecho o usa la IA para buscar las zonas automáticamente.
           </p>
 
           {/* Dual Upload Buttons (Front + Back) */}
@@ -745,23 +1092,52 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 </div>
               )}
 
-              {/* Annotated Preview Canvas (also supports Click-to-Pick Body Color!) */}
+              {/* Interactive Annotated Preview Canvas (Right-Click / Left-Click Drag & Resize + Eyedropper) */}
               <div
                 className={`ai-ref-preview-box ${pickingBodyColor ? 'picking-active' : ''}`}
               >
                 <canvas
                   ref={previewCanvasRef}
-                  width={236}
-                  height={208}
+                  width={244}
+                  height={236}
                   className="ai-ref-canvas"
-                  onClick={handlePreviewClickEyedropper}
+                  style={{ cursor: previewCursor, touchAction: 'none' }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={handlePreviewPointerDown}
+                  onPointerMove={handlePreviewPointerMove}
+                  onPointerUp={handlePreviewPointerUp}
+                  onPointerCancel={handlePreviewPointerUp}
                   title={
                     pickingBodyColor
-                      ? 'Haz clic sobre la piel/cuerpo del personaje para capturar su color'
-                      : 'Vista de zonas anatómicas (Cian: Torso · Ámbar: Der · Verde: Izq)'
+                      ? 'Haz clic izquierdo sobre el cuerpo para tomar su color'
+                      : 'Clic derecho o izquierdo dentro de TORSO / B.DER / B.IZQ para mover · Arrastra la esquina cuadrada para cambiar tamaño'
                   }
                 />
               </div>
+              <div className="ai-drag-hint">
+                Clic der. o izq. en las cajas para mover · Esquina ■ para tamaño
+              </div>
+
+              {/* Dual-View Automatic AI Zone Search Button */}
+              <button
+                className="btn btn-amber"
+                disabled={calibratingVision}
+                onClick={handleVisionCalibrate}
+                title="Analiza Frente y Espalda con la IA elegida (o escáner local) para ubicar automáticamente la mejor zona a convertir"
+              >
+                {calibratingVision ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <Scan size={13} />
+                )}
+                <span>
+                  {calibratingVision
+                    ? 'Analizando Frente y Espalda...'
+                    : backImg
+                    ? 'Buscar Zonas con IA (Frente + Espalda)'
+                    : 'Buscar Zonas Automáticas con IA'}
+                </span>
+              </button>
 
               {/* Pose Selector (T-Pose rotates horizontal arms ±90°!) */}
               <div className="segmented-sm">
@@ -817,78 +1193,75 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 </button>
               </div>
 
-              {/* Fine Zone Sliders */}
+              {/* Active Box Selector for Fine Sliders */}
+              <div className="segmented-sm">
+                <button
+                  className={selectedZone === 'torso' ? 'active' : ''}
+                  onClick={() => setSelectedZone('torso')}
+                >
+                  {garment === 'shirt' ? 'Torso' : 'Cadera'}
+                </button>
+                <button
+                  className={selectedZone === 'rightLimb' ? 'active' : ''}
+                  onClick={() => setSelectedZone('rightLimb')}
+                >
+                  {garment === 'shirt' ? 'B. Der' : 'P. Der'}
+                </button>
+                <button
+                  className={selectedZone === 'leftLimb' ? 'active' : ''}
+                  onClick={() => setSelectedZone('leftLimb')}
+                >
+                  {garment === 'shirt' ? 'B. Izq' : 'P. Izq'}
+                </button>
+              </div>
+
+              {/* Fine Zone Sliders for the Selected Box */}
               <div className="slider-row">
                 <div className="slider-label">
-                  <span>Posición Vertical</span>
-                  <strong>{Math.round(regions.torso.y * 100)}%</strong>
+                  <span>Posición X / Y</span>
+                  <strong>
+                    {Math.round(activeZoneRect.x * 100)}% · {Math.round(activeZoneRect.y * 100)}%
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.92}
+                  step={0.01}
+                  value={activeZoneRect.y}
+                  onChange={(e) => updateSelectedZone({ y: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="slider-row">
+                <div className="slider-label">
+                  <span>Ancho de Caja</span>
+                  <strong>{Math.round(activeZoneRect.w * 100)}%</strong>
                 </div>
                 <input
                   type="range"
                   min={0.05}
-                  max={0.75}
-                  step={0.01}
-                  value={regions.torso.y}
-                  onChange={(e) => shiftTorso({ y: Number(e.target.value) })}
-                />
-              </div>
-
-              <div className="slider-row">
-                <div className="slider-label">
-                  <span>Altura Zona</span>
-                  <strong>{Math.round(regions.torso.h * 100)}%</strong>
-                </div>
-                <input
-                  type="range"
-                  min={0.1}
                   max={0.85}
                   step={0.01}
-                  value={regions.torso.h}
-                  onChange={(e) => shiftTorso({ h: Number(e.target.value) })}
+                  value={activeZoneRect.w}
+                  onChange={(e) => updateSelectedZone({ w: Number(e.target.value) })}
                 />
               </div>
 
               <div className="slider-row">
                 <div className="slider-label">
-                  <span>Ancho Torso</span>
-                  <strong>{Math.round(regions.torso.w * 100)}%</strong>
+                  <span>Alto de Caja</span>
+                  <strong>{Math.round(activeZoneRect.h * 100)}%</strong>
                 </div>
                 <input
                   type="range"
-                  min={0.14}
-                  max={0.72}
+                  min={0.04}
+                  max={0.85}
                   step={0.01}
-                  value={regions.torso.w}
-                  onChange={(e) => {
-                    const w = Number(e.target.value);
-                    shiftTorso({ w, x: Math.max(0.05, 0.5 - w / 2) });
-                  }}
+                  value={activeZoneRect.h}
+                  onChange={(e) => updateSelectedZone({ h: Number(e.target.value) })}
                 />
               </div>
-
-              {garment === 'shirt' && poseMode === 't-pose' && (
-                <div className="slider-row">
-                  <div className="slider-label">
-                    <span>Grosor Brazos (Pose T)</span>
-                    <strong>{Math.round(regions.rightLimb.h * 100)}%</strong>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.04}
-                    max={0.22}
-                    step={0.01}
-                    value={regions.rightLimb.h}
-                    onChange={(e) => {
-                      const h = Number(e.target.value);
-                      setRegions((prev) => ({
-                        ...prev,
-                        rightLimb: { ...prev.rightLimb, h },
-                        leftLimb: { ...prev.leftLimb, h },
-                      }));
-                    }}
-                  />
-                </div>
-              )}
 
               {/* Adaptation Toggles */}
               <label className="ai-check-row">
@@ -962,27 +1335,13 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 <span>Adaptar Set Completo (Camisa + Pantalón)</span>
               </button>
 
-              <div className="pill-grid-2">
-                <button
-                  className="btn btn-amber"
-                  onClick={handleAdaptCurrentGarment}
-                >
-                  <Wand2 size={13} />
-                  <span>Solo {garment === 'shirt' ? 'Camisa' : 'Pantalón'}</span>
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  disabled={calibratingVision}
-                  onClick={handleVisionCalibrate}
-                >
-                  {calibratingVision ? (
-                    <Loader2 size={13} className="spin" />
-                  ) : (
-                    <Scan size={13} />
-                  )}
-                  <span>Calibrar IA</span>
-                </button>
-              </div>
+              <button
+                className="btn btn-ghost"
+                onClick={handleAdaptCurrentGarment}
+              >
+                <Wand2 size={13} />
+                <span>Adaptar Solo {garment === 'shirt' ? 'Camisa' : 'Pantalón'}</span>
+              </button>
 
               {/* Direct Image Generation via Gemini / OpenAI */}
               {activeProviderMeta.supportsImageGen && (

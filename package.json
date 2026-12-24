@@ -1,6 +1,6 @@
 {
   "name": "blox-atelier",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "BloxAtelier Studio — Aplicación de PC profesional para diseñar ropa 2D de Roblox con vista previa 3D en vivo (R6/R15), capas, generadores procedurales y validador de subida.",
   "author": "BloxAtelier",
   "main": "electron/main.cjs",

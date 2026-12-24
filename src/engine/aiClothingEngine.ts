@@ -30,6 +30,9 @@ export interface AIProviderMeta {
   label: string;
   shortLabel: string;
   defaultModel: string;
+  defaultImageModel?: string;
+  modelPresets?: string[];
+  imageModelPresets?: string[];
   defaultBaseUrl: string;
   needsKey: boolean;
   supportsVision: boolean;
@@ -42,29 +45,47 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     id: 'local',
     label: 'IA Local BloxAtelier (Gratis · Offline)',
     shortLabel: 'IA Local',
-    defaultModel: 'blox-local-v2',
+    defaultModel: 'blox-local-v3',
     defaultBaseUrl: '',
     needsKey: false,
     supportsVision: false,
     supportsImageGen: false,
-    hint: 'Funciona sin internet ni claves API. Incluye proyector T-Pose 3D y diseñador por texto.',
+    hint: 'Funciona sin internet ni claves API. Incluye proyector T-Pose 3D inteligente y diseñador por texto.',
   },
   {
     id: 'gemini',
-    label: 'Google Gemini (Visión + Generación 2D)',
+    label: 'Google Gemini (3.5 / 3.8 / 4 + Nano Banana 3)',
     shortLabel: 'Gemini',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
+    defaultImageModel: 'gemini-nano-banana-3',
+    modelPresets: [
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-2.5-flash-lite',
+    ],
+    imageModelPresets: [
+      'gemini-nano-banana-3',
+      'gemini-nano-banana-2.1',
+      'gemini-3.1-flash-image',
+      'gemini-3.1-flash-lite-image',
+      'gemini-3-pro-image',
+    ],
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     needsKey: true,
     supportsVision: true,
     supportsImageGen: true,
-    hint: 'Excelente para analizar modelos 3D (frente y espalda) y generar texturas directas.',
+    hint: 'Modelos actuales 2026: Gemini 3.5/3.8/4 para visión dual (Frente+Espalda) y Nano Banana 3 para texturas con transparencia nativa.',
   },
   {
     id: 'openai',
     label: 'OpenAI ChatGPT / GPT-4o (Visión + Imagen)',
     shortLabel: 'OpenAI',
     defaultModel: 'gpt-4o-mini',
+    defaultImageModel: 'gpt-image-1',
+    modelPresets: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+    imageModelPresets: ['gpt-image-1', 'dall-e-3'],
     defaultBaseUrl: 'https://api.openai.com/v1',
     needsKey: true,
     supportsVision: true,
@@ -75,7 +96,8 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     id: 'claude',
     label: 'Anthropic Claude (Visión + Diseño)',
     shortLabel: 'Claude',
-    defaultModel: 'claude-3-5-sonnet-latest',
+    defaultModel: 'claude-sonnet-4-20250514',
+    modelPresets: ['claude-sonnet-4-20250514', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     needsKey: true,
     supportsVision: true,
@@ -86,7 +108,8 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     id: 'openrouter',
     label: 'OpenRouter (Multi-IA: Gemini, Claude, GPT, Llama)',
     shortLabel: 'OpenRouter',
-    defaultModel: 'google/gemini-2.5-flash',
+    defaultModel: 'google/gemini-3.5-flash-lite',
+    modelPresets: ['google/gemini-3.5-flash-lite', 'openai/gpt-4o-mini', 'anthropic/claude-sonnet-4'],
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     needsKey: true,
     supportsVision: true,
@@ -98,6 +121,7 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     label: 'DeepSeek (Diseño rápido y económico)',
     shortLabel: 'DeepSeek',
     defaultModel: 'deepseek-chat',
+    modelPresets: ['deepseek-chat', 'deepseek-reasoner'],
     defaultBaseUrl: 'https://api.deepseek.com/v1',
     needsKey: true,
     supportsVision: false,
@@ -109,6 +133,7 @@ export const AI_PROVIDERS: AIProviderMeta[] = [
     label: 'Groq (Ultra rápido)',
     shortLabel: 'Groq',
     defaultModel: 'llama-3.3-70b-versatile',
+    modelPresets: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
     defaultBaseUrl: 'https://api.groq.com/openai/v1',
     needsKey: true,
     supportsVision: false,
@@ -150,10 +175,57 @@ export interface AIProviderConfig {
 export const DEFAULT_AI_CONFIG: AIProviderConfig = {
   provider: 'local',
   apiKey: '',
-  model: 'gemini-2.5-flash',
-  imageModel: 'gemini-2.5-flash-image',
+  model: 'gemini-3.5-flash-lite',
+  imageModel: 'gemini-nano-banana-3',
   baseUrl: 'http://localhost:11434/v1',
 };
+
+/** Auto-upgrade deprecated Gemini 2.5 saved settings from previous versions */
+export function migrateSavedAIConfig(raw: Partial<AIProviderConfig>): AIProviderConfig {
+  const merged = { ...DEFAULT_AI_CONFIG, ...raw };
+  if (merged.provider === 'gemini') {
+    if (
+      !merged.model ||
+      merged.model === 'gemini-2.5-flash' ||
+      merged.model === 'gemini-2.0-flash'
+    ) {
+      merged.model = 'gemini-3.5-flash-lite';
+    } else if (merged.model === 'gemini-2.5-pro') {
+      merged.model = 'gemini-3.8-flash';
+    }
+    if (
+      !merged.imageModel ||
+      merged.imageModel === 'gemini-2.5-flash-image' ||
+      merged.imageModel === 'gemini-2.0-flash-exp-image-generation'
+    ) {
+      merged.imageModel = 'gemini-nano-banana-3';
+    }
+  }
+  return merged;
+}
+
+/** Query live available Gemini models directly from Google API using the user's API key */
+export async function fetchAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  if (!apiKey.trim()) throw new Error('Ingresa tu API Key de Gemini primero.');
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+      apiKey.trim()
+    )}`
+  );
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`No se pudieron listar modelos (${res.status}): ${txt.slice(0, 140)}`);
+  }
+  const data = await res.json();
+  const names: string[] = (data.models || [])
+    .filter((m: any) =>
+      Array.isArray(m.supportedGenerationMethods) &&
+      m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m: any) => String(m.name || '').replace(/^models\//, ''))
+    .filter((n: string) => n.startsWith('gemini-'));
+  return names;
+}
 
 export interface AIClothingPlan {
   mode: 'create' | 'add-details';
@@ -171,6 +243,7 @@ export interface AIClothingPlan {
   fx?: Array<'outline' | 'grunge' | 'shadow'>;
   stripesAccent?: boolean;
   anatomyCalibration?: Partial<AnatomicalRegions>;
+  backAnatomyCalibration?: Partial<AnatomicalRegions>;
 }
 
 export interface AIResponseResult {
@@ -261,15 +334,32 @@ export function getPoseAnatomyRegions(
   };
 }
 
+/** Mirrors front-view anatomical boxes horizontally for a back-view reference image */
+export function mirrorRegionsForBackView(r: AnatomicalRegions): AnatomicalRegions {
+  const flip = (rect: NormRect): NormRect => ({
+    x: Math.max(0, Math.min(1 - rect.w, 1 - rect.x - rect.w)),
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+  });
+  return {
+    torso: flip(r.torso),
+    rightLimb: flip(r.rightLimb),
+    leftLimb: flip(r.leftLimb),
+  };
+}
+
 /**
  * Automatically detects the foreground silhouette bounding box of a 3D character render
  * and fits T-Pose / A-Pose / Pants anatomical boxes precisely around the character!
+ * Set isBackView=true when scanning a Back View image so avatar's rightLimb maps to viewer's right side.
  */
 export function autoDetectCharacterRegions(
   img: HTMLImageElement,
   pose: CharacterPoseMode,
   garment: GarmentType,
-  bgTolerance = 32
+  bgTolerance = 32,
+  isBackView = false
 ): { regions: AnatomicalRegions; detectedPose: CharacterPoseMode } {
   const sw = Math.min(256, img.naturalWidth || img.width);
   const sh = Math.min(256, img.naturalHeight || img.height);
@@ -291,6 +381,11 @@ export function autoDetectCharacterRegions(
     maxY = 0;
   let fgCount = 0;
 
+  // Per-row foreground horizontal bounds so we can pinpoint T-Pose arm row precisely!
+  const rowMinX = new Int32Array(sh).fill(sw);
+  const rowMaxX = new Int32Array(sh).fill(-1);
+
+  const silhouetteTol = Math.min(bgTolerance, 18) * 3;
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const p = (y * sw + x) * 4;
@@ -301,19 +396,25 @@ export function autoDetectCharacterRegions(
         Math.abs(data[p] - bgR) +
           Math.abs(data[p + 1] - bgG) +
           Math.abs(data[p + 2] - bgB) <=
-          bgTolerance * 3;
+          silhouetteTol;
       if (!isBg) {
         fgCount++;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
+        if (x < rowMinX[y]) rowMinX[y] = x;
+        if (x > rowMaxX[y]) rowMaxX[y] = x;
       }
     }
   }
 
   if (fgCount < sw * sh * 0.03 || maxX <= minX || maxY <= minY) {
-    return { regions: getPoseAnatomyRegions(pose, garment), detectedPose: pose };
+    const fallback = getPoseAnatomyRegions(pose, garment);
+    return {
+      regions: isBackView ? mirrorRegionsForBackView(fallback) : fallback,
+      detectedPose: pose,
+    };
   }
 
   const bx = minX / sw;
@@ -321,14 +422,29 @@ export function autoDetectCharacterRegions(
   const bw = (maxX - minX) / sw;
   const bh = (maxY - minY) / sh;
 
-  // Detect T-Pose automatically if upper silhouette span is nearly as wide as character height
-  const aspect = (maxX - minX) / Math.max(1, maxY - minY);
+  // Locate exact row of maximum horizontal span in upper 60% of character (arms row in T-Pose!)
+  const upperLimit = Math.min(sh - 1, Math.floor(minY + (maxY - minY) * 0.6));
+  let bestArmY = Math.floor(minY + (maxY - minY) * 0.34);
+  let bestArmSpan = 0;
+  for (let y = minY; y <= upperLimit; y++) {
+    if (rowMaxX[y] > rowMinX[y]) {
+      const span = rowMaxX[y] - rowMinX[y];
+      if (span > bestArmSpan) {
+        bestArmSpan = span;
+        bestArmY = y;
+      }
+    }
+  }
+  const armCenterRelY = (bestArmY - minY) / Math.max(1, maxY - minY);
+
+  // Detect T-Pose automatically if upper silhouette span is wide relative to character height
+  const aspect = bestArmSpan / Math.max(1, maxY - minY);
   const detectedPose: CharacterPoseMode =
     pose === 'flat-garment'
       ? 'flat-garment'
-      : aspect > 0.78
+      : aspect > 0.72
       ? 't-pose'
-      : aspect > 0.56
+      : aspect > 0.54
       ? 'a-pose'
       : 'vertical-arms';
 
@@ -343,21 +459,24 @@ export function autoDetectCharacterRegions(
             leftLimb: { x: 0.52, y: 0.26, w: 0.40, h: 0.72 },
           }
         : {
-            torso: { x: 0.34, y: 0.47, w: 0.32, h: 0.15 },
-            rightLimb: { x: 0.31, y: 0.56, w: 0.19, h: 0.42 },
-            leftLimb: { x: 0.50, y: 0.56, w: 0.19, h: 0.42 },
+            torso: { x: 0.36, y: Math.min(0.62, armCenterRelY + 0.18), w: 0.28, h: 0.15 },
+            rightLimb: { x: 0.34, y: Math.min(0.68, armCenterRelY + 0.25), w: 0.16, h: 0.40 },
+            leftLimb: { x: 0.50, y: Math.min(0.68, armCenterRelY + 0.25), w: 0.16, h: 0.40 },
           };
   } else if (pose === 't-pose') {
+    const armH = 0.08;
+    const armY = Math.max(0.12, armCenterRelY - armH * 0.45);
+    const torsoY = Math.max(0.10, armY - 0.03);
     inner = {
-      torso: { x: 0.34, y: 0.27, w: 0.32, h: 0.28 },
-      rightLimb: { x: 0.03, y: 0.27, w: 0.31, h: 0.08 },
-      leftLimb: { x: 0.66, y: 0.27, w: 0.31, h: 0.08 },
+      torso: { x: 0.36, y: torsoY, w: 0.28, h: 0.27 },
+      rightLimb: { x: 0.04, y: armY, w: 0.32, h: armH },
+      leftLimb: { x: 0.64, y: armY, w: 0.32, h: armH },
     };
   } else if (pose === 'a-pose') {
     inner = {
-      torso: { x: 0.32, y: 0.25, w: 0.36, h: 0.30 },
-      rightLimb: { x: 0.08, y: 0.27, w: 0.24, h: 0.26 },
-      leftLimb: { x: 0.68, y: 0.27, w: 0.24, h: 0.26 },
+      torso: { x: 0.33, y: Math.max(0.12, armCenterRelY - 0.06), w: 0.34, h: 0.28 },
+      rightLimb: { x: 0.08, y: Math.max(0.14, armCenterRelY - 0.04), w: 0.24, h: 0.26 },
+      leftLimb: { x: 0.68, y: Math.max(0.14, armCenterRelY - 0.04), w: 0.24, h: 0.26 },
     };
   } else if (pose === 'flat-garment') {
     inner = {
@@ -380,11 +499,14 @@ export function autoDetectCharacterRegions(
     h: Math.max(0.04, Math.min(1, r.h * bh)),
   });
 
+  const leftBox = project(inner.rightLimb);
+  const rightBox = project(inner.leftLimb);
+
   return {
     regions: {
       torso: project(inner.torso),
-      rightLimb: project(inner.rightLimb),
-      leftLimb: project(inner.leftLimb),
+      rightLimb: isBackView ? rightBox : leftBox,
+      leftLimb: isBackView ? leftBox : rightBox,
     },
     detectedPose,
   };
@@ -746,6 +868,7 @@ export function adaptDualView3DToRobloxUV(
     cleanCollar: boolean;
     respectBodyColor: boolean;
     bodyColor: string;
+    backRegions?: AnatomicalRegions | null;
   }
 ): { canvas: HTMLCanvasElement; dominantColor: string; accentColor: string } {
   const frontClean = prepareCleanedSource(
@@ -889,8 +1012,8 @@ export function adaptDualView3DToRobloxUV(
   blitToFace(frontTorsoCrop, 'torso_front', torsoYOff);
 
   if (backClean) {
-    // Back view has torso centered at the same horizontal position (or mirrored around 0.5)
-    const backTorsoRect: NormRect = {
+    // Use independent user/AI back-view torso box if provided, else mirror front torso horizontally
+    const backTorsoRect: NormRect = options.backRegions?.torso ?? {
       x: Math.max(0, 1 - regions.torso.x - regions.torso.w),
       y: regions.torso.y,
       w: regions.torso.w,
@@ -995,13 +1118,13 @@ export function adaptDualView3DToRobloxUV(
   let rBackCrop: HTMLCanvasElement;
   let lBackCrop: HTMLCanvasElement;
   if (backClean) {
-    const backRightLimbRect: NormRect = {
+    const backRightLimbRect: NormRect = options.backRegions?.rightLimb ?? {
       x: Math.max(0, 1 - regions.rightLimb.x - regions.rightLimb.w),
       y: regions.rightLimb.y,
       w: regions.rightLimb.w,
       h: regions.rightLimb.h,
     };
-    const backLeftLimbRect: NormRect = {
+    const backLeftLimbRect: NormRect = options.backRegions?.leftLimb ?? {
       x: Math.max(0, 1 - regions.leftLimb.x - regions.leftLimb.w),
       y: regions.leftLimb.y,
       w: regions.leftLimb.w,
@@ -1103,7 +1226,7 @@ export async function generateRobloxTextureImageWithAI(
     if (!config.apiKey.trim()) {
       throw new Error('Ingresa tu API Key de Google Gemini para generar texturas por imagen.');
     }
-    const imgModel = config.imageModel.trim() || 'gemini-2.5-flash-image';
+    const imgModel = config.imageModel.trim() || 'gemini-nano-banana-3';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       imgModel
     )}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;
@@ -1142,7 +1265,7 @@ export async function generateRobloxTextureImageWithAI(
       }
     }
     throw new Error(
-      `El modelo "${imgModel}" no devolvió una imagen. Prueba con "gemini-2.5-flash-image" o "gemini-2.0-flash-exp-image-generation".`
+      `El modelo "${imgModel}" no devolvió una imagen. Prueba con "gemini-nano-banana-3", "gemini-nano-banana-2.1" o "gemini-3.1-flash-image".`
     );
   }
 
@@ -1355,10 +1478,15 @@ Responde SIEMPRE en JSON válido (sin texto fuera del JSON) con esta estructura 
       "torso": {"x":0.34,"y":0.32,"w":0.32,"h":0.25},
       "rightLimb": {"x":0.06,"y":0.33,"w":0.28,"h":0.08},
       "leftLimb": {"x":0.66,"y":0.33,"w":0.28,"h":0.08}
+    },
+    "backAnatomyCalibration": {
+      "torso": {"x":0.34,"y":0.32,"w":0.32,"h":0.25},
+      "rightLimb": {"x":0.66,"y":0.33,"w":0.28,"h":0.08},
+      "leftLimb": {"x":0.06,"y":0.33,"w":0.28,"h":0.08}
     }
   }
 }
-Omite campos que no necesites. Si recibes una imagen de personaje 3D antropomórfico, devuelve "bodyColor" con el tono de piel/pelaje principal y "anatomyCalibration" con las cajas normalizadas (0..1) del torso y extremidades.`;
+Omite campos que no necesites. Si recibes imágenes de un modelo 3D antropomórfico (1ª = Frente, 2ª = Espalda si existe), analiza AMBAS vistas y busca las zonas más precisas para convertir a ropa Roblox: devuelve "bodyColor" (color exacto de piel/pelaje), "anatomyCalibration" con cajas normalizadas (0..1) para la 1ª imagen (Frente: rightLimb está al lado IZQUIERDO de la imagen, leftLimb al lado DERECHO), y si hay 2ª imagen (Espalda), devuelve también "backAnatomyCalibration" con las cajas de la vista trasera (en Espalda, rightLimb está al lado DERECHO de la imagen y leftLimb al lado IZQUIERDO).`;
 
 function extractJsonBlock(text: string): any {
   const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -1393,7 +1521,7 @@ export async function askClothingAI(
     if (!config.apiKey.trim()) {
       throw new Error('Ingresa tu API Key de Google Gemini en el selector superior.');
     }
-    const model = config.model.trim() || 'gemini-2.5-flash';
+    const model = config.model.trim() || 'gemini-3.5-flash-lite';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;

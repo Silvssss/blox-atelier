@@ -40,19 +40,19 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.0
-          name: BloxAtelier Studio v1.3.0 — Multi-IA + Adaptador 3D Pose T (Windows .exe)
+          tag_name: v1.4.0
+          name: BloxAtelier Studio v1.4.0 — Zonas Arrastrables + Gemini 3.5/4 & Nano Banana 3 (Windows .exe)
           body: |
-            ## BloxAtelier Studio v1.3.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.4.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
 
-            ### Novedades de v1.3.0
-            - **Selector visual de IA siempre visible en el Panel IA**: elige con 1 clic entre **IA Local Gratis (Offline)**, **Google Gemini** (Visión + Generación directa de texturas), **OpenAI ChatGPT / GPT-Image**, **Anthropic Claude**, **OpenRouter**, **DeepSeek**, **Groq**, **Ollama Local en tu PC** o cualquier endpoint compatible.
-            - **Adaptador 3D Dual (Frente + Espalda) con soporte Pose T**: sube la vista frontal y trasera de tu modelo 3D antropomórfico; los brazos horizontales en **Pose T** se rotan automáticamente ±90° para encajar perfecto en las mangas verticales de Roblox, y puedes adaptar **Camisa + Pantalón (Set Completo)** en 1 clic.
-            - **Rasgos Corporales Estilizados + Color del Cuerpo**: cuentagotas directo sobre la imagen 3D para capturar el tono exacto del cuerpo, sincronización automática con el Avatar 3D, y pestaña dedicada **Cuerpo** para generar sombreado estilizado de contorno de pecho/torso, abdomen, cintura, ombligo, clavículas y espalda respetando el color corporal.
+            ### Novedades de v1.4.0
+            - **Zonas 3D→2D arrastrables con clic derecho (y clic izquierdo) + redimensionado**: en el visor de referencia 3D ahora puedes mover libremente las cajas `TORSO`, `B.DER` y `B.IZQ` (en **Frente** y **Espalda** por separado) arrastrando con **clic derecho o izquierdo**, y cambiar su tamaño desde el cuadro en la esquina inferior derecha.
+            - **Detección automática Dual (Frente + Espalda)**: el botón **Buscar Zonas con IA (Frente + Espalda)** analiza ambas vistas simultáneamente (con la IA que elijas o con el escáner local de silueta mejorado) para encontrar la zona más adecuada a convertir en ambas caras.
+            - **Modelos actuales de Google Gemini (2026)**: actualizado de los modelos `2.5-flash` retirados a **`gemini-3.5-flash-lite`**, **`gemini-3.8-flash`**, **`gemini-4-neon`**, **`gemini-4-carbon`** y los nuevos generadores de imagen **`gemini-nano-banana-3`** / **`gemini-nano-banana-2.1`** / **`gemini-3.1-flash-image`**, con migración automática de tu configuración guardada y botón **Detectar modelos** en vivo con tu API Key.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe
