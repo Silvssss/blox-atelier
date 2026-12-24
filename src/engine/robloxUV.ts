@@ -282,6 +282,50 @@ export const LIMB_MIRROR_PAIRS: Array<[string, string]> = [
   ['right_down', 'left_down'],
 ];
 
+/** Find the nearest UV face to (x, y) within a margin (helps fast strokes near edges) */
+export function getNearestFace(x: number, y: number, maxDist = 28): UVFace | null {
+  const exact = getFaceAtPoint(x, y);
+  if (exact) return exact;
+  let best: UVFace | null = null;
+  let bestD = maxDist;
+  for (const f of UV_FACES) {
+    const cx = Math.max(f.x, Math.min(f.x + f.w, x));
+    const cy = Math.max(f.y, Math.min(f.y + f.h, y));
+    const d = Math.hypot(x - cx, y - cy);
+    if (d <= bestD) {
+      bestD = d;
+      best = f;
+    }
+  }
+  return best;
+}
+
+/**
+ * Mirror any coordinate (x, y) relative to a known limb UV face onto its anatomical pair face.
+ * Works even if the brush overshoots slightly outside the face boundary during fast strokes!
+ */
+export function getLimbMirroredPointForFace(
+  x: number,
+  y: number,
+  face: UVFace
+): { x: number; y: number; face: UVFace } | null {
+  if (face.part === 'torso') return null;
+  for (const [rId, lId] of LIMB_MIRROR_PAIRS) {
+    if (face.id === rId || face.id === lId) {
+      const targetId = face.id === rId ? lId : rId;
+      const target = UV_FACE_MAP[targetId];
+      const localX = x - face.x;
+      const localY = y - face.y;
+      return {
+        x: target.x + (target.w - localX),
+        y: target.y + localY,
+        face: target,
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Given a point (x, y) inside one limb, return the mirrored point on the opposite limb.
  */
@@ -291,19 +335,42 @@ export function getLimbMirroredPoint(
 ): { x: number; y: number; face: UVFace } | null {
   const face = getFaceAtPoint(x, y);
   if (!face || face.part === 'torso') return null;
+  return getLimbMirroredPointForFace(x, y, face);
+}
 
-  for (const [rId, lId] of LIMB_MIRROR_PAIRS) {
-    if (face.id === rId || face.id === lId) {
-      const targetId = face.id === rId ? lId : rId;
-      const target = UV_FACE_MAP[targetId];
-      const localX = x - face.x;
-      const localY = y - face.y;
-      return {
-        x: target.x + (target.w - 1 - localX),
-        y: target.y + localY,
-        face: target,
-      };
-    }
+/**
+ * Mirror any coordinate (x, y) relative to a known torso UV face.
+ * Works even when brush drags slightly past the border during fast movement.
+ */
+export function getTorsoMirroredPointForFace(
+  x: number,
+  y: number,
+  face: UVFace
+): { x: number; y: number; face: UVFace } | null {
+  if (face.part !== 'torso') return null;
+
+  if (
+    face.id === 'torso_front' ||
+    face.id === 'torso_back' ||
+    face.id === 'torso_up' ||
+    face.id === 'torso_down'
+  ) {
+    const localX = x - face.x;
+    return {
+      x: face.x + (face.w - localX),
+      y,
+      face,
+    };
+  }
+
+  if (face.id === 'torso_r' || face.id === 'torso_l') {
+    const target = UV_FACE_MAP[face.id === 'torso_r' ? 'torso_l' : 'torso_r'];
+    const localX = x - face.x;
+    return {
+      x: target.x + (target.w - localX),
+      y: target.y + (y - face.y),
+      face: target,
+    };
   }
   return null;
 }
@@ -318,31 +385,7 @@ export function getTorsoMirroredPoint(
 ): { x: number; y: number; face: UVFace } | null {
   const face = getFaceAtPoint(x, y);
   if (!face || face.part !== 'torso') return null;
-
-  if (
-    face.id === 'torso_front' ||
-    face.id === 'torso_back' ||
-    face.id === 'torso_up' ||
-    face.id === 'torso_down'
-  ) {
-    const localX = x - face.x;
-    return {
-      x: face.x + (face.w - 1 - localX),
-      y,
-      face,
-    };
-  }
-
-  if (face.id === 'torso_r' || face.id === 'torso_l') {
-    const target = UV_FACE_MAP[face.id === 'torso_r' ? 'torso_l' : 'torso_r'];
-    const localX = x - face.x;
-    return {
-      x: target.x + (target.w - 1 - localX),
-      y: target.y + (y - face.y),
-      face: target,
-    };
-  }
-  return null;
+  return getTorsoMirroredPointForFace(x, y, face);
 }
 
 /**

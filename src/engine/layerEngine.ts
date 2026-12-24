@@ -9,7 +9,10 @@ import {
 import {
   getFaceAtPoint,
   getLimbMirroredPoint,
+  getLimbMirroredPointForFace,
+  getNearestFace,
   getTorsoMirroredPoint,
+  getTorsoMirroredPointForFace,
   getUVMask,
   LIMB_MIRROR_PAIRS,
   TEMPLATE_HEIGHT,
@@ -335,21 +338,47 @@ export function drawBrushSegment(
 
   paintStroke(x0, y0, x1, y1, opts.clipFace);
 
-  // Horizontal Torso Symmetry
-  if (opts.mirrorTorso) {
-    const m0 = getTorsoMirroredPoint(x0, y0);
-    const m1 = getTorsoMirroredPoint(x1, y1);
-    if (m0 && m1 && m0.face.id === m1.face.id) {
-      paintStroke(m0.x, m0.y, m1.x, m1.y, opts.clipFace ? m0.face : null);
+  // Collect all UV faces touched by this segment (handles fast strokes & edge overshoots!)
+  const touchedFaces: UVFace[] = [];
+  if (opts.clipFace) {
+    touchedFaces.push(opts.clipFace);
+  } else {
+    const minX = Math.min(x0, x1) - opts.size * 0.5;
+    const maxX = Math.max(x0, x1) + opts.size * 0.5;
+    const minY = Math.min(y0, y1) - opts.size * 0.5;
+    const maxY = Math.max(y0, y1) + opts.size * 0.5;
+    for (const f of UV_FACES) {
+      if (maxX >= f.x && minX <= f.x + f.w && maxY >= f.y && minY <= f.y + f.h) {
+        touchedFaces.push(f);
+      }
+    }
+    if (touchedFaces.length === 0) {
+      const near = getNearestFace((x0 + x1) / 2, (y0 + y1) / 2, Math.max(12, opts.size));
+      if (near) touchedFaces.push(near);
     }
   }
 
-  // Live Right <-> Left Limb Sync
+  // Horizontal Torso Symmetry (always clips mirrored stroke to its corresponding torso face)
+  if (opts.mirrorTorso) {
+    for (const refFace of touchedFaces) {
+      if (refFace.part !== 'torso') continue;
+      const m0 = getTorsoMirroredPointForFace(x0, y0, refFace);
+      const m1 = getTorsoMirroredPointForFace(x1, y1, refFace);
+      if (m0 && m1) {
+        paintStroke(m0.x, m0.y, m1.x, m1.y, m0.face);
+      }
+    }
+  }
+
+  // Live Right <-> Left Limb Sync (always clips mirrored stroke to its anatomical partner face)
   if (opts.syncLimbs) {
-    const m0 = getLimbMirroredPoint(x0, y0);
-    const m1 = getLimbMirroredPoint(x1, y1);
-    if (m0 && m1 && m0.face.id === m1.face.id) {
-      paintStroke(m0.x, m0.y, m1.x, m1.y, opts.clipFace ? m0.face : null);
+    for (const refFace of touchedFaces) {
+      if (refFace.part === 'torso') continue;
+      const m0 = getLimbMirroredPointForFace(x0, y0, refFace);
+      const m1 = getLimbMirroredPointForFace(x1, y1, refFace);
+      if (m0 && m1) {
+        paintStroke(m0.x, m0.y, m1.x, m1.y, m0.face);
+      }
     }
   }
 }

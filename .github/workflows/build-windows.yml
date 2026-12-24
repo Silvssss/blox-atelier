@@ -40,22 +40,23 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: BloxAtelier Studio v1.1.0 — App Nativa de PC (Windows .exe)
+          tag_name: v1.2.0
+          name: BloxAtelier Studio v1.2.0 — App Nativa de PC (Windows .exe)
           body: |
-            ## BloxAtelier Studio v1.1.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.2.0 (Aplicación Nativa para PC)
 
-            Descarga directa sin necesidad de instalar Node.js ni usar consola:
-            - **`BloxAtelier-Studio-Portable.exe`** — Solo haz doble clic y úsala al instante (sin instalar).
-            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo en el Escritorio y Menú Inicio.
+            Descarga directa sin instalar Node.js ni usar consola:
+            - **`BloxAtelier-Studio-Portable.exe`** — Solo haz doble clic y úsala al instante.
+            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo en Escritorio.
 
-            ### Novedades de v1.1.0
-            - Panel dedicado **Selector de Color Pro** (cuadro HSV interactivo, barra arcoíris de matiz, HEX, deslizadores RGB, historial de colores recientes, Mis Colores guardados, armonías y recolor HSL).
-            - **10 Stickers vectoriales** integrados que se adaptan a tus colores automáticamente.
-            - **Efectos de Capa Pro (Layer FX)**: Contorno automático, Desgaste Vintage/Grunge, Sombra paralela, Invertir color, Voltear caras y Combinar capas.
-            - **Importar plantillas PNG `585×559` existentes** como capa editable.
-            - **Exportar Pack Completo** (Camisa + Pantalón + Miniatura 3D + Tarjeta Promo `1000×1000` HD) y **Preview con Marca de Agua Anti-Robo**.
-            - Autoguardado nativo en tu PC (`%APPDATA%/BloxAtelier Studio/autosave.blox`).
+            ### Novedades de v1.2.0
+            - **Simetría corregida y 100% fiable**: ahora detecta trazos rápidos, bordes de caras UV y también aplica espejo a formas (líneas, rectángulos, elipses) tanto en Torso como en Brazos/Piernas.
+            - **Mover con Clic Derecho + Zoom mejorado (2D y 3D)**:
+              - En el diagrama 2D: **clic derecho + arrastrar** para mover el lienzo y **rueda del ratón con zoom hacia el cursor hasta 1200%**.
+              - En el modelo 3D: **clic izquierdo** para rotar, **clic derecho** para desplazar/mover la cámara sobre cualquier zona y zoom cercano para inspeccionar detalles.
+            - **Nuevo Panel de IA (`IA`)**:
+              - **Asistente Creativo**: funciona gratis offline (IA Local) o conectando **tu propia IA** (Google Gemini, OpenAI GPT-4o, Ollama Local o APIs compatibles como DeepSeek/Groq/OpenRouter) para crear diseños o añadir detalles editables en 1 clic.
+              - **Adaptador de Modelo 3D Antropomórfico / Imagen → Ropa Roblox `585×559`**: sube cualquier personaje 3D o prenda, calibra las zonas de Torso y Extremidades (manualmente o con IA Visión), recorta el fondo y proyéctalo directamente a las 18 caras UV con envoltura de espalda/costados y sombreado automático.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

@@ -45,6 +45,7 @@ import {
   Upload,
   Shield,
   Combine,
+  Bot,
 } from 'lucide-react';
 import {
   BlendMode,
@@ -104,6 +105,8 @@ import {
 import { CanvasEditor } from './components/CanvasEditor';
 import { Avatar3DPreview } from './components/Avatar3DPreview';
 import { ColorPickerPanel } from './components/ColorPickerPanel';
+import { AIAssistantPanel } from './components/AIAssistantPanel';
+import { AIClothingPlan } from './engine/aiClothingEngine';
 import {
   exportCanvasPNG,
   exportDataUrlPNG,
@@ -113,7 +116,7 @@ import {
   serializeProjectJSON,
 } from './utils/fileIO';
 
-type LeftTab = 'color' | 'tool' | 'generator' | 'details' | 'stickers';
+type LeftTab = 'color' | 'ai' | 'tool' | 'generator' | 'details' | 'stickers';
 type RightTab = 'layers' | 'validator';
 
 interface HistoryEntry {
@@ -847,6 +850,196 @@ export default function App() {
     recompositeAll();
   };
 
+  // Apply structured AI plan (fabric, colors, accents, stamps, cutouts, stickers, text, shading & FX)
+  const handleApplyAIPlan = (plan: AIClothingPlan) => {
+    pushUndoSnapshot();
+    const c1 = plan.primaryColor || brushColor;
+    const c2 = plan.secondaryColor || secondaryColor;
+    handleSetPrimaryColor(c1);
+    setSecondaryColor(c2);
+
+    const newLayers =
+      plan.mode === 'create' ? [] : [...currentGarmentState.layers];
+    const newDecals =
+      plan.mode === 'create' ? [] : [...currentGarmentState.decals];
+    const newTexts =
+      plan.mode === 'create' ? [] : [...currentGarmentState.texts];
+
+    if (plan.mode === 'create' || plan.fabric) {
+      const baseLayer = createLayer(
+        `IA · Tela ${plan.fabric ? plan.fabric : 'Base'}`
+      );
+      renderFabricTexture(
+        baseLayer.canvas,
+        plan.fabric || 'cotton',
+        c1,
+        c2,
+        plan.fabricTarget || 'all'
+      );
+      if (garment === 'pants') {
+        const ctx = baseLayer.canvas.getContext('2d')!;
+        const tu = UV_FACE_MAP.torso_up;
+        ctx.clearRect(tu.x, tu.y, tu.w, tu.h);
+        for (const id of ['torso_r', 'torso_front', 'torso_l', 'torso_back']) {
+          const f = UV_FACE_MAP[id];
+          ctx.clearRect(f.x, f.y, f.w, 90);
+        }
+      }
+      newLayers.push(baseLayer);
+    }
+
+    if (plan.stripesAccent) {
+      const accentLayer = createLayer('IA · Franjas de Acento');
+      const actx = accentLayer.canvas.getContext('2d')!;
+      if (garment === 'shirt') {
+        for (const id of ['torso_r', 'torso_front', 'torso_l', 'torso_back']) {
+          const f = UV_FACE_MAP[id];
+          actx.fillStyle = c2;
+          actx.fillRect(f.x, f.y + 48, f.w, 6);
+          actx.fillStyle = '#f8fafc';
+          actx.fillRect(f.x, f.y + 56, f.w, 2);
+        }
+        for (const id of ['right_r', 'left_l']) {
+          const f = UV_FACE_MAP[id];
+          actx.fillStyle = c2;
+          actx.fillRect(f.x + 26, f.y, 5, f.h - 14);
+        }
+      } else {
+        for (const id of ['right_r', 'left_l']) {
+          const f = UV_FACE_MAP[id];
+          actx.fillStyle = c2;
+          actx.fillRect(f.x + 26, f.y, 6, f.h - 24);
+        }
+      }
+      newLayers.push(accentLayer);
+    }
+
+    if (plan.stamps && plan.stamps.length > 0) {
+      const detailsLayer = createLayer('IA · Detalles Anatómicos');
+      for (const st of plan.stamps) {
+        applyClothingStamp(detailsLayer.canvas, st, c2, '#f8fafc');
+      }
+      newLayers.push(detailsLayer);
+    }
+
+    if (plan.fx && plan.fx.length > 0 && newLayers.length > 0) {
+      const top = newLayers[newLayers.length - 1];
+      for (const fx of plan.fx) {
+        if (fx === 'grunge') applyVintageGrungeFx(top.canvas, 0.38);
+        else if (fx === 'outline') applyOutlineFxToCanvas(top.canvas, c2, 2);
+        else if (fx === 'shadow') applyDropShadowFx(top.canvas);
+      }
+    }
+
+    if (plan.cutouts && plan.cutouts.length > 0) {
+      for (const cut of plan.cutouts) {
+        applySmartCutout(newLayers, cut, garment);
+      }
+    }
+
+    if (plan.shading) {
+      newLayers.push(generateShadingLayer(plan.shading, shadingIntensity));
+    }
+
+    if (plan.stickerIds && plan.stickerIds.length > 0) {
+      const tf = UV_FACE_MAP.torso_front;
+      plan.stickerIds.forEach((sid, idx) => {
+        const found = BUILTIN_STICKERS.find((s) => s.id === sid);
+        if (!found) return;
+        newDecals.push({
+          id: `ai_sticker_${Date.now()}_${idx}`,
+          name: `IA · ${found.name}`,
+          imageSrc: stickerToDataUrl(found, c2, '#f8fafc'),
+          x: tf.x + 34,
+          y: tf.y + 34 + idx * 12,
+          w: 60,
+          h: 60,
+          rotation: 0,
+          flipX: false,
+          opacity: 1,
+          clipFaceId: 'torso_front',
+        });
+      });
+    }
+
+    if (plan.frontText) {
+      const tf = UV_FACE_MAP.torso_front;
+      newTexts.push({
+        id: `ai_txt_f_${Date.now()}`,
+        text: plan.frontText,
+        x: tf.x + 64,
+        y: tf.y + 44,
+        fontSize: 18,
+        fontFamily: '"Space Grotesk", sans-serif',
+        color: '#f8fafc',
+        strokeColor: c1,
+        strokeWidth: 1.5,
+        rotation: 0,
+        bold: true,
+        clipFaceId: 'torso_front',
+      });
+    }
+
+    if (plan.backText) {
+      const tb = UV_FACE_MAP.torso_back;
+      newTexts.push({
+        id: `ai_txt_b_${Date.now()}`,
+        text: plan.backText,
+        x: tb.x + 64,
+        y: tb.y + 68,
+        fontSize: 32,
+        fontFamily: '"Space Grotesk", sans-serif',
+        color: c2,
+        strokeColor: '#0f172a',
+        strokeWidth: 2,
+        rotation: 0,
+        bold: true,
+        clipFaceId: 'torso_back',
+      });
+    }
+
+    if (newLayers.length === 0) {
+      newLayers.push(createLayer('Capa Base'));
+    }
+
+    setCurrentGarmentState({
+      layers: newLayers,
+      activeLayerId: newLayers[newLayers.length - 1].id,
+      decals: newDecals,
+      texts: newTexts,
+    });
+    showToast('Plan de IA aplicado en capas editables');
+  };
+
+  // Apply an adapted anthropomorphic 3D image / reference photo onto the 585x559 Roblox UV template
+  const handleApplyAdaptedCanvas = (
+    adaptedCanvas: HTMLCanvasElement,
+    label: string,
+    addShading: boolean,
+    dominantColor: string,
+    accentColor: string
+  ) => {
+    pushUndoSnapshot();
+    const adaptedLayer = createLayer(label);
+    adaptedLayer.canvas.getContext('2d')!.drawImage(adaptedCanvas, 0, 0);
+
+    const nextLayers = [...currentGarmentState.layers, adaptedLayer];
+    if (addShading) {
+      nextLayers.push(
+        generateShadingLayer(garment === 'shirt' ? 'hoodie' : 'denim', 0.48)
+      );
+    }
+
+    handleSetPrimaryColor(dominantColor);
+    setSecondaryColor(accentColor);
+    setCurrentGarmentState((prev) => ({
+      ...prev,
+      layers: nextLayers,
+      activeLayerId: adaptedLayer.id,
+    }));
+    showToast('Imagen / Modelo 3D adaptado a plantilla Roblox 585×559');
+  };
+
   // Decal & Text Actions
   const handleUploadDecal = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1171,7 +1364,7 @@ export default function App() {
           </button>
         </aside>
 
-        {/* 2. LEFT SPECIAL STUDIO DRAWER (5 TABS INCLUDING DEDICATED COLOR PANEL!) */}
+        {/* 2. LEFT SPECIAL STUDIO DRAWER (6 TABS INCLUDING COLOR & AI STUDIO!) */}
         <aside className="left-drawer">
           <div className="drawer-tabs">
             <button
@@ -1181,6 +1374,14 @@ export default function App() {
             >
               <Palette size={14} />
               <span>Color</span>
+            </button>
+            <button
+              className={`drawer-tab ${leftTab === 'ai' ? 'active' : ''}`}
+              onClick={() => setLeftTab('ai')}
+              title="Estudio IA: crear ropa, detalles y adaptar modelo 3D antropomórfico"
+            >
+              <Bot size={14} />
+              <span>IA</span>
             </button>
             <button
               className={`drawer-tab ${leftTab === 'tool' ? 'active' : ''}`}
@@ -1255,6 +1456,19 @@ export default function App() {
                 onChangeHslSat={setHslSat}
                 onChangeHslLight={setHslLight}
                 onApplyHslRecolor={handleApplyHslRecolor}
+              />
+            )}
+
+            {/* TAB 2: AI ASSISTANT & ANTHROPOMORPHIC 3D ADAPTER */}
+            {leftTab === 'ai' && (
+              <AIAssistantPanel
+                garment={garment}
+                primaryColor={brushColor}
+                secondaryColor={secondaryColor}
+                activeCompositeCanvas={activeCompositeCanvas}
+                onApplyAIPlan={handleApplyAIPlan}
+                onApplyAdaptedCanvas={handleApplyAdaptedCanvas}
+                onNotify={showToast}
               />
             )}
 

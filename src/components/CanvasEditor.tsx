@@ -25,6 +25,8 @@ import {
   drawTemplateOverlay,
   getFaceAtPoint,
   getFaceLabel,
+  getLimbMirroredPointForFace,
+  getTorsoMirroredPointForFace,
   TEMPLATE_HEIGHT,
   TEMPLATE_WIDTH,
   UV_FACE_MAP,
@@ -335,7 +337,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     return { x, y };
   };
 
-  const drawShapeToContext = (
+  const drawSingleShape = (
     ctx: CanvasRenderingContext2D,
     shapeTool: ToolId,
     x0: number,
@@ -392,10 +394,40 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     ctx.restore();
   };
 
+  const drawShapeToContext = (
+    ctx: CanvasRenderingContext2D,
+    shapeTool: ToolId,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    clipFace: UVFace | null
+  ) => {
+    drawSingleShape(ctx, shapeTool, x0, y0, x1, y1, clipFace);
+    const refFace = clipFace ?? getFaceAtPoint(x0, y0) ?? getFaceAtPoint(x1, y1);
+    if (!refFace) return;
+
+    if (mirrorTorso && refFace.part === 'torso') {
+      const m0 = getTorsoMirroredPointForFace(x0, y0, refFace);
+      const m1 = getTorsoMirroredPointForFace(x1, y1, refFace);
+      if (m0 && m1) {
+        drawSingleShape(ctx, shapeTool, m0.x, m0.y, m1.x, m1.y, m0.face);
+      }
+    }
+    if (syncLimbs && refFace.part !== 'torso') {
+      const m0 = getLimbMirroredPointForFace(x0, y0, refFace);
+      const m1 = getLimbMirroredPointForFace(x1, y1, refFace);
+      if (m0 && m1) {
+        drawSingleShape(ctx, shapeTool, m0.x, m0.y, m1.x, m1.y, m0.face);
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent) => {
     const inter = interactionRef.current;
-    // Middle-click or Spacebar -> pan
-    if (e.button === 1 || spacePressed) {
+    // Right-click, Middle-click, or Spacebar -> smooth pan
+    if (e.button === 2 || e.button === 1 || spacePressed) {
+      e.preventDefault();
       inter.mode = 'pan';
       inter.startX = e.clientX;
       inter.startY = e.clientY;
@@ -659,11 +691,22 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey || true) {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      setZoom((z) => Math.max(0.5, Math.min(7, Number((z * factor).toFixed(2)))));
+    e.preventDefault();
+    const stage = stageRef.current;
+    const factor = e.deltaY < 0 ? 1.15 : 0.87;
+    const nextZoom = Math.max(0.45, Math.min(12, Number((zoom * factor).toFixed(2))));
+    if (stage && nextZoom !== zoom) {
+      const rect = stage.getBoundingClientRect();
+      // Zoom centered directly on the cursor position!
+      const cursorFromCenterX = e.clientX - (rect.left + rect.width / 2);
+      const cursorFromCenterY = e.clientY - (rect.top + rect.height / 2);
+      const ratio = nextZoom / zoom;
+      setPan((prev) => ({
+        x: cursorFromCenterX - (cursorFromCenterX - prev.x) * ratio,
+        y: cursorFromCenterY - (cursorFromCenterY - prev.y) * ratio,
+      }));
     }
+    setZoom(nextZoom);
   };
 
   return (
@@ -735,6 +778,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       <div
         ref={stageRef}
         className={`canvas-stage ${spacePressed ? 'cursor-grab' : `cursor-${tool}`}`}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -775,7 +819,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         >
           <button
             className="icon-btn-sm"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z * 0.85).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.45, Number((z * 0.85).toFixed(2))))}
             title="Alejar"
           >
             <ZoomOut size={13} />
@@ -783,12 +827,12 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
           <span className="zoom-readout">{Math.round(zoom * 100)}%</span>
           <button
             className="icon-btn-sm"
-            onClick={() => setZoom((z) => Math.min(7, Number((z * 1.18).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(12, Number((z * 1.2).toFixed(2))))}
             title="Acercar"
           >
             <ZoomIn size={13} />
           </button>
-          <button className="icon-btn-sm" onClick={fitToStage} title="Ajustar al área">
+          <button className="icon-btn-sm" onClick={fitToStage} title="Centrar y ajustar">
             <Maximize2 size={12} />
           </button>
         </div>
@@ -812,7 +856,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
               X:{cursorPos.x} Y:{cursorPos.y}
             </span>
           )}
-          <span className="status-hint">Espacio + arrastrar para mover · Ctrl+Z deshacer</span>
+          <span className="status-hint">Clic der: mover · Rueda: zoom al cursor · Ctrl+Z: deshacer</span>
         </div>
       </div>
     </div>

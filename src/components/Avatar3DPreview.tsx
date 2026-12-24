@@ -179,7 +179,11 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
       yaw: number;
       pitch: number;
       distance: number;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
       dragging: boolean;
+      dragMode: 'orbit' | 'pan';
       lastX: number;
       lastY: number;
     };
@@ -204,7 +208,11 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
       yaw: 0.34,
       pitch: 0.12,
       distance: 9.2,
+      targetX: 0,
+      targetY: 0.15,
+      targetZ: 0,
       dragging: false,
+      dragMode: 'orbit',
       lastX: 0,
       lastY: 0,
     },
@@ -648,9 +656,16 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
     });
     ro.observe(container);
 
-    // Pointer Orbit Controls
+    // Pointer Orbit (Left Click) & Pan (Right/Middle Click) Controls
     const dom = renderer.domElement;
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 2 || e.button === 1) {
+        e.preventDefault();
+        st.orbit.dragMode = 'pan';
+      } else {
+        st.orbit.dragMode = 'orbit';
+      }
       st.orbit.dragging = true;
       st.orbit.lastX = e.clientX;
       st.orbit.lastY = e.clientY;
@@ -662,8 +677,19 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
       const dy = e.clientY - st.orbit.lastY;
       st.orbit.lastX = e.clientX;
       st.orbit.lastY = e.clientY;
-      st.orbit.yaw -= dx * 0.01;
-      st.orbit.pitch = Math.max(-0.7, Math.min(0.85, st.orbit.pitch + dy * 0.008));
+
+      if (st.orbit.dragMode === 'pan') {
+        // Pan perpendicular to current camera view direction
+        const panScale = st.orbit.distance * 0.0018;
+        const rightX = Math.cos(st.orbit.yaw);
+        const rightZ = -Math.sin(st.orbit.yaw);
+        st.orbit.targetX = Math.max(-3.5, Math.min(3.5, st.orbit.targetX - dx * panScale * rightX));
+        st.orbit.targetZ = Math.max(-3.5, Math.min(3.5, st.orbit.targetZ - dx * panScale * rightZ));
+        st.orbit.targetY = Math.max(-2.6, Math.min(3.0, st.orbit.targetY + dy * panScale));
+      } else {
+        st.orbit.yaw -= dx * 0.01;
+        st.orbit.pitch = Math.max(-1.05, Math.min(1.05, st.orbit.pitch + dy * 0.008));
+      }
     };
     const onPointerUp = (e: PointerEvent) => {
       st.orbit.dragging = false;
@@ -675,9 +701,11 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      st.orbit.distance = Math.max(4.5, Math.min(14, st.orbit.distance + e.deltaY * 0.006));
+      const zoomStep = e.deltaY * 0.0045 * (st.orbit.distance / 7.5);
+      st.orbit.distance = Math.max(2.0, Math.min(15.0, st.orbit.distance + zoomStep));
     };
 
+    dom.addEventListener('contextmenu', onContextMenu);
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerup', onPointerUp);
@@ -746,15 +774,14 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
         }
       }
 
-      // Update camera from orbit
-      const { yaw, pitch, distance } = st.orbit;
-      const targetY = 0.15;
+      // Update camera from orbit + right-click pan target
+      const { yaw, pitch, distance, targetX, targetY, targetZ } = st.orbit;
       camera.position.set(
-        Math.sin(yaw) * Math.cos(pitch) * distance,
+        targetX + Math.sin(yaw) * Math.cos(pitch) * distance,
         targetY + Math.sin(pitch) * distance,
-        Math.cos(yaw) * Math.cos(pitch) * distance
+        targetZ + Math.cos(yaw) * Math.cos(pitch) * distance
       );
-      camera.lookAt(0, targetY, 0);
+      camera.lookAt(targetX, targetY, targetZ);
 
       renderer.render(scene, camera);
     };
@@ -764,6 +791,7 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      dom.removeEventListener('contextmenu', onContextMenu);
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerup', onPointerUp);
@@ -862,9 +890,12 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
           </button>
           <button
             className="icon-btn-sm"
-            title="Restablecer Cámara"
+            title="Centrar y Restablecer Cámara"
             onClick={() => {
               stateRef.current.orbit.distance = 9.2;
+              stateRef.current.orbit.targetX = 0;
+              stateRef.current.orbit.targetY = 0.15;
+              stateRef.current.orbit.targetZ = 0;
               setCameraPreset(0.34, 0.12);
             }}
           >
@@ -883,7 +914,7 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
           <button onClick={() => setCameraPreset(Math.PI)}>Espalda</button>
           <button onClick={() => setCameraPreset(-Math.PI / 2)}>Der</button>
         </div>
-        <div className="viewport-hint">Arrastra para girar · Rueda para zoom</div>
+        <div className="viewport-hint">Clic izq: girar · Clic der: mover · Rueda: zoom</div>
       </div>
 
       {/* Controls below viewport */}
