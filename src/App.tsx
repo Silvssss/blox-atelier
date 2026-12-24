@@ -40,6 +40,11 @@ import {
   XCircle,
   X,
   Sliders,
+  Sticker,
+  Package,
+  Upload,
+  Shield,
+  Combine,
 } from 'lucide-react';
 import {
   BlendMode,
@@ -71,25 +76,44 @@ import {
   ShadingStyle,
   StampStyle,
 } from './engine/proceduralGenerators';
+import {
+  applyDropShadowFx,
+  applyInvertColorsFx,
+  applyOutlineFxToCanvas,
+  applyVintageGrungeFx,
+  buildPromoShowcaseCard,
+  buildWatermarkedPreviewCanvas,
+  BUILTIN_STICKERS,
+  BuiltInSticker,
+  flipLayerFacesHorizontally,
+  mergeVisibleLayersToNew,
+  stickerToDataUrl,
+} from './engine/extraTools';
 import { OUTFIT_PRESETS } from './engine/presets';
 import { validateGarmentCanvas } from './engine/validator';
 import {
   applyHslShiftToCanvas,
-  CURATED_PALETTES,
-  getColorHarmonies,
   removeSolidBackgroundFromImage,
 } from './engine/colorUtils';
-import { UV_FACE_MAP, UV_FACES } from './engine/robloxUV';
+import {
+  TEMPLATE_HEIGHT,
+  TEMPLATE_WIDTH,
+  UV_FACE_MAP,
+  UV_FACES,
+} from './engine/robloxUV';
 import { CanvasEditor } from './components/CanvasEditor';
 import { Avatar3DPreview } from './components/Avatar3DPreview';
+import { ColorPickerPanel } from './components/ColorPickerPanel';
 import {
   exportCanvasPNG,
   exportDataUrlPNG,
+  exportOutfitBundle,
   parseBloxProjectJSON,
   saveBloxProject,
+  serializeProjectJSON,
 } from './utils/fileIO';
 
-type LeftTab = 'tool' | 'generator' | 'details' | 'presets';
+type LeftTab = 'color' | 'tool' | 'generator' | 'details' | 'stickers';
 type RightTab = 'layers' | 'validator';
 
 interface HistoryEntry {
@@ -107,8 +131,18 @@ const FONT_OPTIONS = [
   { label: 'Georgia (Clásico)', value: 'Georgia, serif' },
 ];
 
+const DEFAULT_SAVED_SWATCHES = [
+  '#0ea5e9',
+  '#f59e0b',
+  '#ef4444',
+  '#10b981',
+  '#14161a',
+  '#f8fafc',
+  '#1e3a8a',
+  '#881337',
+];
+
 export default function App() {
-  // Initial default outfit so the 3D avatar looks awesome immediately
   const initialOutfit = useMemo(() => OUTFIT_PRESETS[0].build(), []);
 
   const [projectName, setProjectName] = useState('Cyber Streetwear 01');
@@ -116,19 +150,40 @@ export default function App() {
   const [shirtState, setShirtState] = useState<GarmentState>(initialOutfit.shirt);
   const [pantsState, setPantsState] = useState<GarmentState>(initialOutfit.pants);
 
-  // Composited 585x559 offscreen canvases for live 2D display, 3D preview & validation
   const shirtCompositeRef = useRef<HTMLCanvasElement>(createBlankCanvas());
   const pantsCompositeRef = useRef<HTMLCanvasElement>(createBlankCanvas());
   const capture3DRef = useRef<(() => string) | null>(null);
   const fileOpenInputRef = useRef<HTMLInputElement>(null);
   const decalInputRef = useRef<HTMLInputElement>(null);
+  const templateImportInputRef = useRef<HTMLInputElement>(null);
 
   const [textureVersion, setTextureVersion] = useState(0);
 
-  // Tool & Painting State
+  // Tool & Color State
   const [tool, setTool] = useState<ToolId>('brush');
   const [brushColor, setBrushColor] = useState('#0ea5e9');
   const [secondaryColor, setSecondaryColor] = useState('#f8fafc');
+  const [recentColors, setRecentColors] = useState<string[]>([
+    '#0ea5e9',
+    '#f59e0b',
+    '#1b2029',
+    '#f8fafc',
+    '#ef4444',
+    '#10b981',
+  ]);
+  const [savedSwatches, setSavedSwatches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('bloxatelier_swatches');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_SAVED_SWATCHES;
+  });
+
   const [brushSize, setBrushSize] = useState(8);
   const [brushOpacity, setBrushOpacity] = useState(1);
   const [brushStyle, setBrushStyle] = useState<BrushStyle>('round');
@@ -145,8 +200,8 @@ export default function App() {
   // 3D Avatar Skin
   const [skinColor, setSkinColor] = useState('#e8b896');
 
-  // Panel Tabs & Modals
-  const [leftTab, setLeftTab] = useState<LeftTab>('tool');
+  // Panels & Modals — default to Color tab so Color Picker Panel is front-and-center!
+  const [leftTab, setLeftTab] = useState<LeftTab>('color');
   const [rightTab, setRightTab] = useState<RightTab>('layers');
   const [showPresetsModal, setShowPresetsModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -193,6 +248,24 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMsg]);
 
+  // Persist custom swatches
+  useEffect(() => {
+    try {
+      localStorage.setItem('bloxatelier_swatches', JSON.stringify(savedSwatches));
+    } catch {
+      // ignore
+    }
+  }, [savedSwatches]);
+
+  const handleSetPrimaryColor = useCallback((hex: string) => {
+    setBrushColor(hex);
+    setRecentColors((prev) => {
+      const lower = hex.toLowerCase();
+      const filtered = prev.filter((c) => c.toLowerCase() !== lower);
+      return [hex, ...filtered].slice(0, 14);
+    });
+  }, []);
+
   // Re-composite canvases whenever state or raster contents mutate
   const recompositeAll = useCallback(() => {
     compositeGarment(
@@ -215,6 +288,20 @@ export default function App() {
   useEffect(() => {
     recompositeAll();
   }, [recompositeAll]);
+
+  // Native Desktop Auto-Save (debounced 4s when running in Electron PC app)
+  useEffect(() => {
+    if (!window.desktopAPI?.isDesktop || !window.desktopAPI.writeAutosave) return;
+    const timer = setTimeout(() => {
+      try {
+        const json = serializeProjectJSON(projectName, shirtState, pantsState);
+        window.desktopAPI?.writeAutosave(json);
+      } catch {
+        // ignore autosave failures
+      }
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [projectName, shirtState, pantsState, textureVersion]);
 
   const activeCompositeCanvas =
     garment === 'shirt' ? shirtCompositeRef.current : pantsCompositeRef.current;
@@ -303,6 +390,27 @@ export default function App() {
     }
   }, [currentGarmentState, garment, projectName, showToast]);
 
+  const handleExportWatermarkPNG = useCallback(async () => {
+    const cleanCanvas = createBlankCanvas();
+    compositeGarment(
+      cleanCanvas,
+      currentGarmentState.layers,
+      currentGarmentState.decals,
+      currentGarmentState.texts,
+      { clearDeadSpace: true }
+    );
+    const wm = buildWatermarkedPreviewCanvas(
+      cleanCanvas,
+      `${projectName.toUpperCase()} · PREVIEW`
+    );
+    const suffix = garment === 'shirt' ? 'camisa' : 'pantalon';
+    const safeName = `${projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'roblox'}_${suffix}_PROTEGIDO.png`;
+    const result = await exportCanvasPNG(safeName, wm);
+    if (result !== 'canceled') {
+      showToast('Preview protegido con marca de agua anti-robo exportado');
+    }
+  }, [currentGarmentState, garment, projectName, showToast]);
+
   const handleExport3DSnapshot = useCallback(async () => {
     if (!capture3DRef.current) return;
     const dataUrl = capture3DRef.current();
@@ -312,6 +420,54 @@ export default function App() {
       showToast('Miniatura 3D guardada como PNG');
     }
   }, [projectName, showToast]);
+
+  const handleExportPromoCard = useCallback(async () => {
+    if (!capture3DRef.current) return;
+    const raw3d = capture3DRef.current();
+    const promoUrl = await buildPromoShowcaseCard(raw3d, projectName);
+    const safeName = `${projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'roblox'}_promo_1000x1000.png`;
+    const res = await exportDataUrlPNG(safeName, promoUrl);
+    if (res !== 'canceled') {
+      showToast('Tarjeta Promo 1000×1000 guardada para tienda/Discord');
+    }
+  }, [projectName, showToast]);
+
+  const handleExportBundle = useCallback(async () => {
+    const safeBase = projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'outfit';
+    const cleanShirt = createBlankCanvas();
+    compositeGarment(
+      cleanShirt,
+      shirtState.layers,
+      shirtState.decals,
+      shirtState.texts,
+      { clearDeadSpace: true }
+    );
+    const cleanPants = createBlankCanvas();
+    compositeGarment(
+      cleanPants,
+      pantsState.layers,
+      pantsState.decals,
+      pantsState.texts,
+      { clearDeadSpace: true }
+    );
+
+    const files: Array<{ name: string; base64Data: string }> = [
+      { name: `${safeBase}_camisa_585x559.png`, base64Data: cleanShirt.toDataURL('image/png') },
+      { name: `${safeBase}_pantalon_585x559.png`, base64Data: cleanPants.toDataURL('image/png') },
+    ];
+
+    if (capture3DRef.current) {
+      const snap = capture3DRef.current();
+      const promo = await buildPromoShowcaseCard(snap, projectName);
+      files.push({ name: `${safeBase}_miniatura_3d.png`, base64Data: snap });
+      files.push({ name: `${safeBase}_promo_1000x1000.png`, base64Data: promo });
+    }
+
+    const res = await exportOutfitBundle(files);
+    if (res.ok) {
+      showToast(`Pack completo exportado (${res.label})`);
+    }
+  }, [projectName, shirtState, pantsState, showToast]);
 
   const handleSaveProject = useCallback(async () => {
     const res = await saveBloxProject(projectName, shirtState, pantsState);
@@ -337,6 +493,30 @@ export default function App() {
       fileOpenInputRef.current?.click();
     }
   }, [showToast]);
+
+  const handleImportExistingTemplate = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        pushUndoSnapshot();
+        const nl = createLayer(`Importado · ${file.name.replace(/\.[^.]+$/, '')}`);
+        const ctx = nl.canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        setCurrentGarmentState((prev) => ({
+          ...prev,
+          layers: [...prev.layers, nl],
+          activeLayerId: nl.id,
+        }));
+        showToast(`Plantilla "${file.name}" importada como capa editable`);
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const handleCleanDeadSpaceAll = useCallback(() => {
     pushUndoSnapshot();
@@ -375,8 +555,12 @@ export default function App() {
         if (action === 'new-project') loadPreset('blank-canvas');
         else if (action === 'open-project') handleOpenProject();
         else if (action === 'save-project') handleSaveProject();
+        else if (action === 'import-template') templateImportInputRef.current?.click();
         else if (action === 'export-png') handleExportPNG();
+        else if (action === 'export-bundle') handleExportBundle();
+        else if (action === 'export-watermark') handleExportWatermarkPNG();
         else if (action === 'export-3d') handleExport3DSnapshot();
+        else if (action === 'export-promo') handleExportPromoCard();
         else if (action === 'undo') handleUndo();
         else if (action === 'redo') handleRedo();
         else if (action === 'clean-deadspace') handleCleanDeadSpaceAll();
@@ -385,7 +569,12 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -439,7 +628,10 @@ export default function App() {
     handleSaveProject,
     handleOpenProject,
     handleExportPNG,
+    handleExportBundle,
+    handleExportWatermarkPNG,
     handleExport3DSnapshot,
+    handleExportPromoCard,
     handleCleanDeadSpaceAll,
     loadPreset,
   ]);
@@ -503,7 +695,7 @@ export default function App() {
     }));
   };
 
-  // Special Generators Actions
+  // Special Generators & FX Actions
   const handleAddShading = (style: ShadingStyle) => {
     pushUndoSnapshot();
     const shading = generateShadingLayer(style, shadingIntensity);
@@ -512,7 +704,7 @@ export default function App() {
       layers: [...prev.layers, shading],
       activeLayerId: shading.id,
     }));
-    showToast(`Capa de sombreado (${style}) agregada en modo Multiplicar`);
+    showToast(`Sombreado (${style}) añadido en modo Multiplicar`);
   };
 
   const handleApplyFabric = (style: FabricStyle) => {
@@ -580,6 +772,72 @@ export default function App() {
     setHslLight(0);
     recompositeAll();
     showToast('Recolor HSL aplicado a la capa activa');
+  };
+
+  const handleAddBuiltInSticker = (sticker: BuiltInSticker) => {
+    const tf = UV_FACE_MAP.torso_front;
+    const dataUrl = stickerToDataUrl(sticker, brushColor, secondaryColor);
+    const size = 64;
+    const newDecal: DecalItem = {
+      id: `sticker_${Date.now()}`,
+      name: sticker.name,
+      imageSrc: dataUrl,
+      x: Math.round(tf.x + (tf.w - size) / 2),
+      y: Math.round(tf.y + (tf.h - size) / 2),
+      w: size,
+      h: size,
+      rotation: 0,
+      flipX: false,
+      opacity: 1,
+      clipFaceId: 'torso_front',
+    };
+    pushUndoSnapshot();
+    setCurrentGarmentState((prev) => ({
+      ...prev,
+      decals: [...prev.decals, newDecal],
+    }));
+    setSelectedDecalId(newDecal.id);
+    setTool('decal');
+    showToast(`Sticker "${sticker.name}" colocado en Torso (arrástralo para mover)`);
+  };
+
+  const handleLayerFx = (
+    fx: 'outline' | 'grunge' | 'shadow' | 'invert' | 'flip' | 'merge'
+  ) => {
+    if (fx === 'merge') {
+      pushUndoSnapshot();
+      const merged = mergeVisibleLayersToNew(currentGarmentState.layers);
+      setCurrentGarmentState((prev) => ({
+        ...prev,
+        layers: [merged],
+        activeLayerId: merged.id,
+      }));
+      showToast('Capas visibles combinadas en una sola capa');
+      return;
+    }
+
+    if (!activeLayer || activeLayer.locked) {
+      showToast('Desbloquea la capa activa para aplicar el efecto');
+      return;
+    }
+    pushUndoSnapshot();
+    if (fx === 'outline') {
+      applyOutlineFxToCanvas(activeLayer.canvas, secondaryColor, 2);
+      showToast('Contorno automático aplicado con el color secundario');
+    } else if (fx === 'grunge') {
+      applyVintageGrungeFx(activeLayer.canvas, 0.42);
+      showToast('Efecto desgaste Vintage/Grunge aplicado');
+    } else if (fx === 'shadow') {
+      applyDropShadowFx(activeLayer.canvas);
+      showToast('Sombra paralela añadida a la capa');
+    } else if (fx === 'invert') {
+      applyInvertColorsFx(activeLayer.canvas);
+      showToast('Colores de la capa invertidos');
+    } else if (fx === 'flip') {
+      flipLayerFacesHorizontally(activeLayer.canvas);
+      showToast('Caras UV volteadas horizontalmente');
+    }
+    recompositeAll();
   };
 
   // Decal & Text Actions
@@ -671,14 +929,12 @@ export default function App() {
     (t) => t.id === selectedTextId
   );
 
-  const harmonies = useMemo(() => getColorHarmonies(brushColor), [brushColor]);
-
   const canUndo = historyRef.current[garment].undo.length > 0 && historyTick >= 0;
   const canRedo = historyRef.current[garment].redo.length > 0 && historyTick >= 0;
 
   return (
     <div className="studio-shell">
-      {/* Hidden file inputs for browser fallback & decals */}
+      {/* Hidden file inputs */}
       <input
         ref={fileOpenInputRef}
         type="file"
@@ -710,6 +966,13 @@ export default function App() {
         style={{ display: 'none' }}
         onChange={handleUploadDecal}
       />
+      <input
+        ref={templateImportInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: 'none' }}
+        onChange={handleImportExistingTemplate}
+      />
 
       {/* ================= TOP STUDIO HEADER ================= */}
       <header className="studio-header">
@@ -718,7 +981,9 @@ export default function App() {
           <div className="brand-title-wrap">
             <h1 className="brand-title">
               BloxAtelier Studio
-              <span className="tag-pill">PC</span>
+              <span className="tag-pill">
+                {window.desktopAPI?.isDesktop ? 'PC NATIVO' : 'PC'}
+              </span>
             </h1>
             <span className="brand-sub">Estudio de Ropa 2D para Roblox</span>
           </div>
@@ -742,7 +1007,7 @@ export default function App() {
             }}
           >
             <Shirt size={14} />
-            <span>Camisa (Shirt)</span>
+            <span>Camisa</span>
           </button>
           <button
             className={`garment-tab ${garment === 'pants' ? 'active' : ''}`}
@@ -753,7 +1018,7 @@ export default function App() {
             }}
           >
             <Footprints size={14} />
-            <span>Pantalón (Pants)</span>
+            <span>Pantalón</span>
           </button>
         </div>
 
@@ -765,6 +1030,13 @@ export default function App() {
           >
             <LayoutGrid size={14} />
             <span>Plantillas</span>
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => templateImportInputRef.current?.click()}
+            title="Importar plantilla Roblox PNG 585×559 existente como capa"
+          >
+            <Upload size={14} />
           </button>
           <button
             className="btn btn-ghost"
@@ -809,7 +1081,16 @@ export default function App() {
             title="Ver diagnóstico pre-subida de Roblox"
           >
             <ShieldCheck size={13} />
-            <span>Roblox {validation.score}%</span>
+            <span>{validation.score}%</span>
+          </button>
+
+          <button
+            className="btn btn-amber"
+            onClick={handleExportBundle}
+            title="Exportar Pack Completo (Camisa + Pantalón + Miniatura 3D + Promo 1000×1000)"
+          >
+            <Package size={14} />
+            <span>Pack</span>
           </button>
 
           <button className="btn btn-primary" onClick={handleExportPNG}>
@@ -843,7 +1124,7 @@ export default function App() {
               title={label}
               onClick={() => {
                 setTool(id);
-                setLeftTab('tool');
+                if (id === 'text' || id === 'decal') setLeftTab('tool');
               }}
             >
               <Icon size={17} />
@@ -852,30 +1133,22 @@ export default function App() {
 
           <div className="tool-divider" />
 
-          {/* Primary / Secondary Color Swatches */}
-          <div className="color-well-stack" title="Color Principal / Secundario">
-            <label
+          {/* Quick Color Wells — clicking opens dedicated Color Picker Panel */}
+          <div
+            className="color-well-stack"
+            title="Abrir panel selector de color"
+            onClick={() => setLeftTab('color')}
+          >
+            <div
               className="color-swatch-main"
               style={{ backgroundColor: brushColor }}
-              title="Color principal"
-            >
-              <input
-                type="color"
-                value={brushColor}
-                onChange={(e) => setBrushColor(e.target.value)}
-              />
-            </label>
-            <label
+              title={`Color principal: ${brushColor}`}
+            />
+            <div
               className="color-swatch-sec"
               style={{ backgroundColor: secondaryColor }}
-              title="Color secundario (degradados / estampas)"
-            >
-              <input
-                type="color"
-                value={secondaryColor}
-                onChange={(e) => setSecondaryColor(e.target.value)}
-              />
-            </label>
+              title={`Color secundario: ${secondaryColor}`}
+            />
           </div>
           <button
             className="icon-btn-sm"
@@ -883,7 +1156,7 @@ export default function App() {
             title="Intercambiar colores"
             onClick={() => {
               const tmp = brushColor;
-              setBrushColor(secondaryColor);
+              handleSetPrimaryColor(secondaryColor);
               setSecondaryColor(tmp);
             }}
           >
@@ -891,19 +1164,29 @@ export default function App() {
           </button>
         </aside>
 
-        {/* 2. LEFT SPECIAL STUDIO DRAWER */}
+        {/* 2. LEFT SPECIAL STUDIO DRAWER (5 TABS INCLUDING DEDICATED COLOR PANEL!) */}
         <aside className="left-drawer">
           <div className="drawer-tabs">
             <button
+              className={`drawer-tab ${leftTab === 'color' ? 'active' : ''}`}
+              onClick={() => setLeftTab('color')}
+              title="Selector de Color Pro (HSV, HEX, RGB, Paletas)"
+            >
+              <Palette size={14} />
+              <span>Color</span>
+            </button>
+            <button
               className={`drawer-tab ${leftTab === 'tool' ? 'active' : ''}`}
               onClick={() => setLeftTab('tool')}
+              title="Ajustes de pincel, texto y calcomanías"
             >
               <Sliders size={14} />
-              <span>Ajustes</span>
+              <span>Pincel</span>
             </button>
             <button
               className={`drawer-tab ${leftTab === 'generator' ? 'active' : ''}`}
               onClick={() => setLeftTab('generator')}
+              title="Telas procedurales y auto-sombreado"
             >
               <Sparkles size={14} />
               <span>Telas</span>
@@ -911,24 +1194,66 @@ export default function App() {
             <button
               className={`drawer-tab ${leftTab === 'details' ? 'active' : ''}`}
               onClick={() => setLeftTab('details')}
+              title="Estampas anatómicas y recortes transparentes"
             >
               <Scissors size={14} />
               <span>Detalles</span>
             </button>
             <button
-              className={`drawer-tab ${leftTab === 'presets' ? 'active' : ''}`}
-              onClick={() => setLeftTab('presets')}
+              className={`drawer-tab ${leftTab === 'stickers' ? 'active' : ''}`}
+              onClick={() => setLeftTab('stickers')}
+              title="Stickers vectoriales, Efectos de Capa FX y protección"
             >
-              <LayoutGrid size={14} />
-              <span>Outfits</span>
+              <Sticker size={14} />
+              <span>FX</span>
             </button>
           </div>
 
           <div className="drawer-scroll">
-            {/* TAB 1: TOOL PROPERTIES, TEXT, DECALS, COLOR HARMONIES & HSL RECOLOR */}
+            {/* TAB 1: DEDICATED PRO HSV COLOR PICKER PANEL */}
+            {leftTab === 'color' && (
+              <ColorPickerPanel
+                primaryColor={brushColor}
+                secondaryColor={secondaryColor}
+                recentColors={recentColors}
+                savedSwatches={savedSwatches}
+                onChangePrimary={handleSetPrimaryColor}
+                onChangeSecondary={setSecondaryColor}
+                onSwapColors={() => {
+                  const tmp = brushColor;
+                  handleSetPrimaryColor(secondaryColor);
+                  setSecondaryColor(tmp);
+                }}
+                onSaveSwatch={(hex) => {
+                  setSavedSwatches((prev) =>
+                    prev.some((c) => c.toLowerCase() === hex.toLowerCase())
+                      ? prev
+                      : [...prev, hex]
+                  );
+                  showToast(`Color ${hex.toUpperCase()} guardado en Mis Colores`);
+                }}
+                onRemoveSwatch={(hex) =>
+                  setSavedSwatches((prev) =>
+                    prev.filter((c) => c.toLowerCase() !== hex.toLowerCase())
+                  )
+                }
+                onSelectEyedropper={() => {
+                  setTool('eyedropper');
+                  showToast('Cuentagotas activo: haz clic sobre el lienzo');
+                }}
+                hslHue={hslHue}
+                hslSat={hslSat}
+                hslLight={hslLight}
+                onChangeHslHue={setHslHue}
+                onChangeHslSat={setHslSat}
+                onChangeHslLight={setHslLight}
+                onApplyHslRecolor={handleApplyHslRecolor}
+              />
+            )}
+
+            {/* TAB 2: TOOL PROPERTIES, TEXT & DECALS */}
             {leftTab === 'tool' && (
               <>
-                {/* Decal Controls */}
                 {tool === 'decal' && (
                   <div className="section-block">
                     <div className="section-title">
@@ -1059,13 +1384,12 @@ export default function App() {
                       </>
                     ) : (
                       <p className="action-card-sub">
-                        Sube un logo o haz clic sobre una calcomanía en el lienzo para moverla o redimensionarla desde su esquina.
+                        Sube un logo o elige un sticker de la pestaña FX. Haz clic sobre él en el lienzo para moverlo o redimensionarlo desde su esquina.
                       </p>
                     )}
                   </div>
                 )}
 
-                {/* Text Controls */}
                 {tool === 'text' && (
                   <div className="section-block">
                     <div className="section-title">
@@ -1231,13 +1555,12 @@ export default function App() {
                       </>
                     ) : (
                       <p className="action-card-sub">
-                        Haz clic en cualquier cara del lienzo (por ejemplo Torso Frente o Espalda) para añadir texto editable, o haz clic en un texto existente para moverlo.
+                        Haz clic en cualquier cara del lienzo para añadir texto editable, o haz clic en un texto existente para moverlo.
                       </p>
                     )}
                   </div>
                 )}
 
-                {/* Brush / Drawing Tool Settings */}
                 {tool !== 'text' && tool !== 'decal' && (
                   <div className="section-block">
                     <div className="section-title">
@@ -1316,112 +1639,25 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Color Harmony Studio */}
                 <div className="section-block">
                   <div className="section-title">
-                    <span>Armonías de Color</span>
-                    <Palette size={12} />
-                  </div>
-                  <div className="slider-label">
-                    <span>Complementarios y Tonos</span>
-                  </div>
-                  <div className="palette-row">
-                    {[...harmonies.complementary, ...harmonies.shades].map(
-                      (hex, idx) => (
-                        <button
-                          key={`${hex}-${idx}`}
-                          className={`swatch-btn ${
-                            brushColor.toLowerCase() === hex.toLowerCase()
-                              ? 'active'
-                              : ''
-                          }`}
-                          style={{ backgroundColor: hex }}
-                          title={hex}
-                          onClick={() => setBrushColor(hex)}
-                        />
-                      )
-                    )}
-                  </div>
-
-                  {CURATED_PALETTES.slice(0, 3).map((pal) => (
-                    <div key={pal.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <span className="action-card-sub">{pal.name}</span>
-                      <div className="palette-row">
-                        {pal.colors.map((hex) => (
-                          <button
-                            key={hex}
-                            className={`swatch-btn ${
-                              brushColor.toLowerCase() === hex.toLowerCase()
-                                ? 'active'
-                                : ''
-                            }`}
-                            style={{ backgroundColor: hex }}
-                            title={hex}
-                            onClick={() => setBrushColor(hex)}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Global HSL Quick Recolor */}
-                <div className="section-block">
-                  <div className="section-title">
-                    <span>Recolorear Capa (Variantes HSL)</span>
-                  </div>
-                  <div className="slider-row">
-                    <div className="slider-label">
-                      <span>Tono (Hue)</span>
-                      <strong>{hslHue}°</strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={-180}
-                      max={180}
-                      value={hslHue}
-                      onChange={(e) => setHslHue(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="slider-row">
-                    <div className="slider-label">
-                      <span>Saturación</span>
-                      <strong>{hslSat}%</strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={-60}
-                      max={60}
-                      value={hslSat}
-                      onChange={(e) => setHslSat(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="slider-row">
-                    <div className="slider-label">
-                      <span>Brillo</span>
-                      <strong>{hslLight}%</strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={-40}
-                      max={40}
-                      value={hslLight}
-                      onChange={(e) => setHslLight(Number(e.target.value))}
-                    />
+                    <span>Importar Plantilla Existente</span>
                   </div>
                   <button
-                    className="btn btn-amber"
-                    onClick={handleApplyHslRecolor}
-                    disabled={hslHue === 0 && hslSat === 0 && hslLight === 0}
+                    className="btn btn-ghost"
+                    onClick={() => templateImportInputRef.current?.click()}
                   >
-                    <Wand2 size={13} />
-                    <span>Aplicar Variante de Color</span>
+                    <Upload size={13} />
+                    <span>Cargar PNG 585×559 como Capa</span>
                   </button>
+                  <p className="action-card-sub">
+                    Abre cualquier ropa 2D de Roblox que ya tengas en tu PC para editarla, agregar sombreado o probarla en 3D.
+                  </p>
                 </div>
               </>
             )}
 
-            {/* TAB 2: PROCEDURAL FABRIC & AUTO-SHADING GENERATORS */}
+            {/* TAB 3: PROCEDURAL FABRIC & AUTO-SHADING GENERATORS */}
             {leftTab === 'generator' && (
               <>
                 <div className="section-block">
@@ -1551,7 +1787,7 @@ export default function App() {
               </>
             )}
 
-            {/* TAB 3: SMART STAMPS, SILHOUETTE CUTOUTS & LIMB MIRRORING */}
+            {/* TAB 4: SMART STAMPS, SILHOUETTE CUTOUTS & LIMB MIRRORING */}
             {leftTab === 'details' && (
               <>
                 <div className="section-block">
@@ -1559,7 +1795,7 @@ export default function App() {
                     <span>Estampas Anatómicas (1 Clic)</span>
                   </div>
                   <p className="action-card-sub">
-                    Usa tu color principal y secundario para añadir detalles exactos a la plantilla.
+                    Usa tu color principal y secundario del panel Color para añadir detalles exactos.
                   </p>
                   <div className="pill-grid-2">
                     {(
@@ -1570,8 +1806,8 @@ export default function App() {
                         ['polo_collar', 'Cuello Polo', 'Solapas + botones'],
                         ['cuffs_hem', 'Puños Elásticos', 'Muñecas y cintura'],
                         ['varsity_stripes', 'Rayas Varsity', 'Bandas deportivas'],
-                        ['belt_buckle', 'Cinturón + Hebilla', 'Cintura completa'],
-                        ['jeans_pockets', 'Bolsillos Jeans', 'Frente, atrás, remaches'],
+                        ['belt_buckle', 'Cinturón + Hebilla', 'Cintura exacta'],
+                        ['jeans_pockets', 'Bolsillos Jeans', 'Cadera y traseros'],
                         ['cargo_pockets', 'Bolsillos Cargo', 'Laterales + correas'],
                         ['sneakers', 'Zapatillas / Tenis', 'Pies y suelas 3D'],
                       ] as Array<[StampStyle, string, string]>
@@ -1639,27 +1875,108 @@ export default function App() {
               </>
             )}
 
-            {/* TAB 4: STARTER OUTFITS */}
-            {leftTab === 'presets' && (
-              <div className="section-block">
-                <div className="section-title">
-                  <span>Outfits Completos Editables</span>
+            {/* TAB 5: BUILT-IN STREETWEAR STICKERS, LAYER FX & ANTI-THEFT EXPORT */}
+            {leftTab === 'stickers' && (
+              <>
+                <div className="section-block">
+                  <div className="section-title">
+                    <span>Stickers Vectoriales (1 Clic)</span>
+                    <Sticker size={12} />
+                  </div>
+                  <p className="action-card-sub">
+                    Toman tus colores Principal y Secundario automáticamente. Arrástralos en el lienzo.
+                  </p>
+                  <div className="sticker-grid">
+                    {BUILTIN_STICKERS.map((st) => (
+                      <button
+                        key={st.id}
+                        className="sticker-card"
+                        onClick={() => handleAddBuiltInSticker(st)}
+                      >
+                        <img
+                          src={stickerToDataUrl(st, brushColor, secondaryColor)}
+                          alt={st.name}
+                          className="sticker-thumb"
+                        />
+                        <span className="action-card-title">{st.name}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <p className="action-card-sub">
-                  Cada plantilla incluye camisa y pantalón con capas separadas listas para personalizar.
-                </p>
-                {OUTFIT_PRESETS.map((p) => (
+
+                <div className="section-block">
+                  <div className="section-title">
+                    <span>Efectos de Capa Pro (Layer FX)</span>
+                  </div>
+                  <div className="pill-grid-2">
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('outline')}
+                    >
+                      <span className="action-card-title">Contorno Auto</span>
+                      <span className="action-card-sub">Borde 2px color 2</span>
+                    </button>
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('grunge')}
+                    >
+                      <span className="action-card-title">Vintage Grunge</span>
+                      <span className="action-card-sub">Desgaste urbano</span>
+                    </button>
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('shadow')}
+                    >
+                      <span className="action-card-title">Sombra Paralela</span>
+                      <span className="action-card-sub">Profundidad 3D</span>
+                    </button>
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('invert')}
+                    >
+                      <span className="action-card-title">Invertir Color</span>
+                      <span className="action-card-sub">Negativo rápido</span>
+                    </button>
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('flip')}
+                    >
+                      <span className="action-card-title">Voltear Caras</span>
+                      <span className="action-card-sub">Espejo horizontal</span>
+                    </button>
+                    <button
+                      className="action-card"
+                      onClick={() => handleLayerFx('merge')}
+                    >
+                      <span className="action-card-title">
+                        <Combine size={11} style={{ marginRight: 3 }} />
+                        Combinar Todo
+                      </span>
+                      <span className="action-card-sub">Aplana capas</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="section-block">
+                  <div className="section-title">
+                    <span>Protección y Marketing</span>
+                  </div>
                   <button
-                    key={p.id}
-                    className="preset-card"
-                    onClick={() => loadPreset(p.id)}
+                    className="btn btn-ghost"
+                    onClick={handleExportWatermarkPNG}
                   >
-                    <span className="preset-tag">{p.category}</span>
-                    <span className="preset-name">{p.name}</span>
-                    <span className="preset-desc">{p.description}</span>
+                    <Shield size={13} />
+                    <span>Preview Anti-Robo (Marca de Agua)</span>
                   </button>
-                ))}
-              </div>
+                  <button
+                    className="btn btn-amber"
+                    onClick={handleExportPromoCard}
+                  >
+                    <Sparkles size={13} />
+                    <span>Tarjeta Promo 1000×1000 HD</span>
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </aside>
@@ -1714,8 +2031,8 @@ export default function App() {
           }}
           onAddTextAt={handleAddTextAt}
           onPickColor={(hex) => {
-            setBrushColor(hex);
-            showToast(`Color capturado: ${hex}`);
+            handleSetPrimaryColor(hex);
+            showToast(`Color capturado: ${hex.toUpperCase()}`);
           }}
           onBeginStroke={() => pushUndoSnapshot()}
           onCanvasMutated={recompositeAll}
@@ -1739,6 +2056,7 @@ export default function App() {
               capture3DRef.current = fn;
             }}
             onCaptureSnapshot={handleExport3DSnapshot}
+            onExportPromoCard={handleExportPromoCard}
           />
 
           <div className="right-bottom-section">
@@ -1836,7 +2154,6 @@ export default function App() {
                 </div>
 
                 <div className="layers-list">
-                  {/* Show top-to-bottom like Photoshop */}
                   {[...currentGarmentState.layers].reverse().map((layer) => {
                     const isActive = layer.id === activeLayer?.id;
                     return (
@@ -1924,7 +2241,6 @@ export default function App() {
                     );
                   })}
 
-                  {/* Vector Texts & Decals Quick List */}
                   {(currentGarmentState.texts.length > 0 ||
                     currentGarmentState.decals.length > 0) && (
                     <div
@@ -2043,7 +2359,11 @@ export default function App() {
                     <br />
                     2. Entra a <strong>create.roblox.com</strong> → Avatar Items → Classics.
                     <br />
-                    3. Sube el PNG como <strong>{garment === 'shirt' ? 'Classic Shirt' : 'Classic Pants'}</strong>.
+                    3. Sube el PNG como{' '}
+                    <strong>
+                      {garment === 'shirt' ? 'Classic Shirt' : 'Classic Pants'}
+                    </strong>
+                    .
                   </p>
                 </div>
               </div>

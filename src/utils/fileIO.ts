@@ -44,6 +44,21 @@ export async function exportDataUrlPNG(
   return filename;
 }
 
+export async function exportOutfitBundle(
+  files: Array<{ name: string; base64Data: string }>
+): Promise<{ ok: boolean; canceled?: boolean; label?: string }> {
+  if (window.desktopAPI?.isDesktop && window.desktopAPI.saveBundle) {
+    const res = await window.desktopAPI.saveBundle(files);
+    if (res.canceled) return { ok: false, canceled: true };
+    return { ok: true, label: res.folderPath || `${res.count} archivos` };
+  }
+  // Browser fallback: download each PNG cleanly
+  for (const f of files) {
+    triggerBrowserDownload(f.name, f.base64Data);
+  }
+  return { ok: true, label: `${files.length} archivos PNG` };
+}
+
 function serializeLayers(layers: Layer[]): SerializedLayer[] {
   return layers.map((l) => ({
     id: l.id,
@@ -96,11 +111,11 @@ async function deserializeLayers(items: SerializedLayer[]): Promise<Layer[]> {
   );
 }
 
-export async function saveBloxProject(
+export function serializeProjectJSON(
   name: string,
   shirt: GarmentState,
   pants: GarmentState
-): Promise<string> {
+): string {
   const payload: ProjectFileData = {
     version: 1,
     name,
@@ -116,7 +131,15 @@ export async function saveBloxProject(
       texts: pants.texts,
     },
   };
-  const json = JSON.stringify(payload, null, 2);
+  return JSON.stringify(payload, null, 2);
+}
+
+export async function saveBloxProject(
+  name: string,
+  shirt: GarmentState,
+  pants: GarmentState
+): Promise<string> {
+  const json = serializeProjectJSON(name, shirt, pants);
   const safeName = `${name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'outfit'}.blox`;
 
   if (window.desktopAPI?.isDesktop) {

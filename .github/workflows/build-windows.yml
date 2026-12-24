@@ -1,0 +1,62 @@
+name: Build Native Windows App (.exe)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Build native Windows .exe (Portable + Setup Installer)
+        run: npx electron-builder --win --publish never
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BloxAtelier-Studio-Windows-EXE
+          path: |
+            release/BloxAtelier-Studio-Portable.exe
+            release/BloxAtelier-Studio-Setup.exe
+
+      - name: Publish GitHub Release with downloadable .exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.0
+          name: BloxAtelier Studio v1.1.0 — App Nativa de PC (Windows .exe)
+          body: |
+            ## BloxAtelier Studio v1.1.0 (Aplicación Nativa para PC)
+
+            Descarga directa sin necesidad de instalar Node.js ni usar consola:
+            - **`BloxAtelier-Studio-Portable.exe`** — Solo haz doble clic y úsala al instante (sin instalar).
+            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo en el Escritorio y Menú Inicio.
+
+            ### Novedades de v1.1.0
+            - Panel dedicado **Selector de Color Pro** (cuadro HSV interactivo, barra arcoíris de matiz, HEX, deslizadores RGB, historial de colores recientes, Mis Colores guardados, armonías y recolor HSL).
+            - **10 Stickers vectoriales** integrados que se adaptan a tus colores automáticamente.
+            - **Efectos de Capa Pro (Layer FX)**: Contorno automático, Desgaste Vintage/Grunge, Sombra paralela, Invertir color, Voltear caras y Combinar capas.
+            - **Importar plantillas PNG `585×559` existentes** como capa editable.
+            - **Exportar Pack Completo** (Camisa + Pantalón + Miniatura 3D + Tarjeta Promo `1000×1000` HD) y **Preview con Marca de Agua Anti-Robo**.
+            - Autoguardado nativo en tu PC (`%APPDATA%/BloxAtelier Studio/autosave.blox`).
+          files: |
+            release/BloxAtelier-Studio-Portable.exe
+            release/BloxAtelier-Studio-Setup.exe
+          make_latest: true

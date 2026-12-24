@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  Award,
   Camera,
   Eye,
   RotateCcw,
@@ -30,6 +31,7 @@ interface Avatar3DPreviewProps {
   onSkinColorChange: (hex: string) => void;
   onCaptureReady?: (captureFn: () => string) => void;
   onCaptureSnapshot: () => void;
+  onExportPromoCard?: () => void;
 }
 
 interface SubFaceRect {
@@ -132,6 +134,7 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
   onSkinColorChange,
   onCaptureReady,
   onCaptureSnapshot,
+  onExportPromoCard,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [rigType, setRigType] = useState<RigType>('R15');
@@ -834,6 +837,15 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
           <span className="tag-pill">{rigType}</span>
         </div>
         <div className="preview3d-header-actions">
+          {onExportPromoCard && (
+            <button
+              className="icon-btn-sm"
+              title="Exportar Tarjeta Promo 1000×1000 (Tienda/Discord)"
+              onClick={onExportPromoCard}
+            >
+              <Award size={14} />
+            </button>
+          )}
           <button
             className="icon-btn-sm"
             title="Capturar Miniatura 3D (PNG)"
@@ -851,7 +863,10 @@ export const Avatar3DPreview: React.FC<Avatar3DPreviewProps> = ({
           <button
             className="icon-btn-sm"
             title="Restablecer Cámara"
-            onClick={() => setCameraPreset(0.38, 0.14)}
+            onClick={() => {
+              stateRef.current.orbit.distance = 9.2;
+              setCameraPreset(0.34, 0.12);
+            }}
           >
             <RotateCcw size={14} />
           </button>

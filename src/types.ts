@@ -148,10 +148,17 @@ export interface ValidationReport {
 
 export interface DesktopAPI {
   isDesktop: boolean;
+  platform?: string;
   savePNG: (
     defaultName: string,
     base64Data: string
   ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string }>;
+  saveBundle: (files: Array<{ name: string; base64Data: string }>) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    folderPath?: string;
+    count?: number;
+  }>;
   saveProject: (
     defaultName: string,
     jsonString: string
@@ -162,6 +169,8 @@ export interface DesktopAPI {
     filePath?: string;
     content?: string;
   }>;
+  writeAutosave: (jsonString: string) => Promise<{ ok: boolean }>;
+  readAutosave: () => Promise<{ ok: boolean; content?: string }>;
   onMenuAction: (callback: (action: string) => void) => () => void;
 }
 
