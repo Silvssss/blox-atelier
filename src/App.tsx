@@ -266,24 +266,31 @@ export default function App() {
     });
   }, []);
 
+  const recompositeRef = useRef<() => void>(() => {});
+
   // Re-composite canvases whenever state or raster contents mutate
   const recompositeAll = useCallback(() => {
+    const triggerRedraw = () => {
+      recompositeRef.current();
+    };
     compositeGarment(
       shirtCompositeRef.current,
       shirtState.layers,
       shirtState.decals,
       shirtState.texts,
-      { onDecalLoad: () => setTextureVersion((v) => v + 1) }
+      { onDecalLoad: triggerRedraw }
     );
     compositeGarment(
       pantsCompositeRef.current,
       pantsState.layers,
       pantsState.decals,
       pantsState.texts,
-      { onDecalLoad: () => setTextureVersion((v) => v + 1) }
+      { onDecalLoad: triggerRedraw }
     );
     setTextureVersion((v) => v + 1);
   }, [shirtState, pantsState]);
+
+  recompositeRef.current = recompositeAll;
 
   useEffect(() => {
     recompositeAll();
