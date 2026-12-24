@@ -40,20 +40,20 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.6.0
-          name: BloxAtelier Studio v1.6.0 — Subir Modelos 3D (.GLB/.OBJ/.FBX) + Ropa R6 2D Limpia Sin Bugs (.exe)
+          tag_name: v1.7.0
+          name: BloxAtelier Studio v1.7.0 — Texturas 3D en Capas estilo Blender (.GLB/.OBJ/.FBX) (.exe)
           body: |
-            ## BloxAtelier Studio v1.6.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.7.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
 
-            ### Novedades de v1.6.0
-            - **Subir Modelos 3D Reales (`.GLB`, `.GLTF`, `.OBJ`, `.FBX`)**: carga directamente tu archivo 3D; BloxAtelier lo escanea automáticamente en 4 vistas ortográficas limpias (Frente, Espalda y Costados), lee sus mallas/materiales y detecta la pose y el color corporal.
-            - **Identificador Automático de Ropa**: analiza tu modelo 3D (o capturas Frente/Espalda) para identificar qué tipo de ropa lleva (Chaleco/Corsé, Crop Top, Hoodie, Chaqueta, Camisa, Camiseta, Suéter), el escote/cuello, las mangas o guantes largos, la prenda inferior (Short + Medias altas, Falda plisada + Medias, Jeans, Cargo, Shorts), colores de tela y accesorios (moño, cuello, placa, encaje, botones, cinturón, ligas y botas), todo editable en 1 clic.
-            - **Sintetizador Vectorial R6 2D Limpio (Sin Texturas Rotas ni Costuras)**: el nuevo botón **Crear Ropa R6 2D Limpia (Sin Bugs)** dibuja la **Camisa + Pantalón 585×559** desde cero en 2D nítido para R6 — sin píxeles estirados, sin manchas en costados ni bordes grises, y 100% alineado en todas las caras (`0` errores de costura).
-            - **Proyección Directa Mejorada**: también eliminamos las rayas estiradas de los costados y los halos grises alrededor de la piel transparente si prefieres proyectar texturas directamente desde una imagen.
+            ### Novedades de v1.7.0
+            - **Texturas del Modelo 3D en Capas (estilo Blender)**: cuando subes un modelo `.GLB`, `.GLTF`, `.OBJ` o `.FBX` sin texturas integradas (o con texturas separadas en una carpeta), ahora aparece la tarjeta **Texturas del Modelo 3D (Capas)** para subir una o varias texturas PNG/JPG/WEBP y apilarlas en vivo sobre el modelo 3D.
+            - **Asignación por Material (Slots de Blender) + Auto-emparejado**: elige si cada capa se aplica a **Todas las mallas** o a un **Material específico** del `.glb`/`.obj`/`.fbx` (la app empareja automáticamente por nombre si coincide con el material).
+            - **Canales PBR, Mezcla, Opacidad y Flip Y**: soporta **Color Base (Albedo)**, **Normal / Relieve**, **Rugosidad** y **Alfa / Recorte**, con modos de mezcla (`Normal`, `Multiplicar`, `Superponer`, `Trama`), opacidad `0–100%`, orden de capas (`↑`/`↓`), visibilidad (`👁`) y botón **`Flip Y`** para corregir UVs invertidos entre GLB y OBJ/FBX.
+            - **Re-escaneo y Re-identificación Automática**: cada vez que añades o editas una capa de textura, el modelo 3D se vuelve a renderizar al instante en Frente y Espalda y actualiza automáticamente el **Color del Cuerpo** y la tarjeta **Ropa Identificada (Vector R6 Limpio)**.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

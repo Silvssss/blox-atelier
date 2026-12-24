@@ -1,20 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   Box,
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   ImagePlus,
   Layers,
   Loader2,
   Pipette,
+  Plus,
   RefreshCw,
   Scan,
   Send,
   Settings2,
   Shirt,
   Sparkles,
+  Trash2,
   UserCheck,
   Wand2,
 } from 'lucide-react';
@@ -41,7 +47,16 @@ import {
   sampleCharacterBodyColor,
   StylizedAnatomyOptions,
 } from '../engine/aiClothingEngine';
-import { scan3DModelFile, Scanned3DModelResult } from '../engine/model3DScanner';
+import {
+  applyTextureLayersTo3DModel,
+  guessTextureLayerAssignment,
+  load3DModelSession,
+  Loaded3DModelSession,
+  Model3DTextureLayer,
+  Scanned3DModelResult,
+  TextureLayerBlend,
+  TextureMapChannel,
+} from '../engine/model3DScanner';
 import {
   analyzeOutfitBlueprint,
   BOTTOM_STYLE_LABELS,
@@ -175,13 +190,24 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
   // --- DUAL-VIEW ANTHROPOMORPHIC & 3D MODEL (.GLB/.OBJ/.FBX) ADAPTER STATE ---
   const model3DInputRef = useRef<HTMLInputElement>(null);
+  const modelTexInputRef = useRef<HTMLInputElement>(null);
+  const modelSessionRef = useRef<Loaded3DModelSession | null>(null);
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [scanning3D, setScanning3D] = useState(false);
+  const [applying3DTextures, setApplying3DTextures] = useState(false);
   const [scanned3DInfo, setScanned3DInfo] = useState<Scanned3DModelResult | null>(null);
+  const [modelTextureLayers, setModelTextureLayers] = useState<Model3DTextureLayer[]>([]);
   const [outfitBlueprint, setOutfitBlueprint] = useState<DetectedOutfitBlueprint | null>(null);
+
+  useEffect(() => {
+    return () => {
+      modelSessionRef.current?.dispose();
+      modelSessionRef.current = null;
+    };
+  }, []);
 
   const [frontImg, setFrontImg] = useState<HTMLImageElement | null>(null);
   const [frontDataUrl, setFrontDataUrl] = useState<string | null>(null);
@@ -408,37 +434,35 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     onNotify(`Ropa R6 2D limpia creada: ${bpToUse.summary}`);
   };
 
-  const handleUpload3DModel = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    e.target.value = '';
-    setScanning3D(true);
-    setAiError(null);
-    try {
-      const scan = await scan3DModelFile(file);
-      setScanned3DInfo(scan);
+  const applyScannedResultToStudio = async (
+    scan: Scanned3DModelResult,
+    resetBoxes: boolean
+  ) => {
+    const loadImage = (src: string) =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () =>
+          reject(new Error('No se pudo renderizar la vista del modelo 3D.'));
+        im.src = src;
+      });
 
-      const loadImage = (src: string) =>
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.onload = () => resolve(im);
-          im.onerror = () => reject(new Error('No se pudo renderizar la vista del modelo 3D.'));
-          im.src = src;
-        });
+    const [fImg, bImg] = await Promise.all([
+      loadImage(scan.frontDataUrl),
+      loadImage(scan.backDataUrl),
+    ]);
 
-      const [fImg, bImg] = await Promise.all([
-        loadImage(scan.frontDataUrl),
-        loadImage(scan.backDataUrl),
-      ]);
+    setScanned3DInfo(scan);
+    setFrontImg(fImg);
+    setFrontDataUrl(scan.frontDataUrl);
+    setFrontName(`${scan.fileName} (Frente)`);
+    setBackImg(bImg);
+    setBackDataUrl(scan.backDataUrl);
+    setBackName(`${scan.fileName} (Espalda)`);
 
-      setFrontImg(fImg);
-      setFrontDataUrl(scan.frontDataUrl);
-      setFrontName(`${file.name} (Frente)`);
-      setBackImg(bImg);
-      setBackDataUrl(scan.backDataUrl);
-      setBackName(`${file.name} (Espalda)`);
+    let frontRegs = regions;
+    if (resetBoxes) {
       setPreviewSide('front');
-
       const detFront = autoDetectCharacterRegions(
         fImg,
         scan.detectedPose,
@@ -456,21 +480,137 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       setPoseMode(detFront.detectedPose);
       setRegions(detFront.regions);
       setBackRegions(detBack.regions);
+      frontRegs = detFront.regions;
+    }
 
-      const sampledBody = sampleCharacterBodyColor(fImg, detFront.regions.torso);
-      setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampledBody }));
-      if (syncSkinToAvatar) onSyncSkinColor(sampledBody);
+    const sampledBody = sampleCharacterBodyColor(fImg, frontRegs.torso);
+    setAnatomyOpts((prev) => ({ ...prev, bodyColor: sampledBody }));
+    if (syncSkinToAvatar) onSyncSkinColor(sampledBody);
 
-      const bp = analyzeOutfitBlueprint(
-        fImg,
-        detFront.regions,
-        detFront.detectedPose,
-        sampledBody,
-        scan.meshNames
+    const bp = analyzeOutfitBlueprint(
+      fImg,
+      frontRegs,
+      scan.detectedPose,
+      sampledBody,
+      scan.meshNames
+    );
+    setOutfitBlueprint(bp);
+    return bp;
+  };
+
+  const recomposite3DTextureLayers = async (nextLayers: Model3DTextureLayer[]) => {
+    setModelTextureLayers(nextLayers);
+    const session = modelSessionRef.current;
+    if (!session) return;
+    setApplying3DTextures(true);
+    setAiError(null);
+    try {
+      const updatedScan = await applyTextureLayersTo3DModel(session, nextLayers);
+      await applyScannedResultToStudio(updatedScan, false);
+    } catch (err: any) {
+      setAiError(err?.message || 'Error al aplicar las capas de textura al modelo 3D');
+    } finally {
+      setApplying3DTextures(false);
+    }
+  };
+
+  const handleAdd3DTextureLayers = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    const session = modelSessionRef.current;
+    if (!session || !scanned3DInfo) {
+      setAiError('Primero sube un modelo 3D (.GLB / .OBJ / .FBX) para aplicarle capas de textura.');
+      return;
+    }
+
+    const readDataUrl = (f: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(new Error(`No se pudo leer ${f.name}`));
+        reader.readAsDataURL(f);
+      });
+
+    try {
+      const newLayers: Model3DTextureLayer[] = await Promise.all(
+        files.map(async (f, idx) => {
+          const dataUrl = await readDataUrl(f);
+          const guess = guessTextureLayerAssignment(
+            f.name,
+            scanned3DInfo.materialSlots,
+            scanned3DInfo.format
+          );
+          return {
+            id: `tex3d_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            name: f.name,
+            dataUrl,
+            targetMaterialId: guess.targetMaterialId,
+            channel: guess.channel,
+            blendMode: 'source-over',
+            opacity: 1,
+            visible: true,
+            flipY: guess.flipY,
+          };
+        })
       );
-      setOutfitBlueprint(bp);
+
+      const combined = [...modelTextureLayers, ...newLayers];
+      await recomposite3DTextureLayers(combined);
       onNotify(
-        `Modelo 3D "${file.name}" escaneado (${scan.meshCount} mallas) · Ropa identificada: ${bp.summary}`
+        `${newLayers.length} capa(s) de textura aplicada(s) al modelo 3D · Ropa re-analizada`
+      );
+    } catch (err: any) {
+      setAiError(err?.message || 'Error al cargar la textura del modelo 3D');
+    }
+  };
+
+  const handleUpdate3DTextureLayer = (
+    layerId: string,
+    patch: Partial<Model3DTextureLayer>
+  ) => {
+    const next = modelTextureLayers.map((l) =>
+      l.id === layerId ? { ...l, ...patch } : l
+    );
+    void recomposite3DTextureLayers(next);
+  };
+
+  const handleMove3DTextureLayer = (layerId: string, dir: 'up' | 'down') => {
+    const idx = modelTextureLayers.findIndex((l) => l.id === layerId);
+    if (idx === -1) return;
+    // In UI we display top layer first (reversed order), so "up" moves toward end of array (drawn on top)
+    const target = dir === 'up' ? idx + 1 : idx - 1;
+    if (target < 0 || target >= modelTextureLayers.length) return;
+    const copy = [...modelTextureLayers];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    void recomposite3DTextureLayers(copy);
+  };
+
+  const handleDelete3DTextureLayer = (layerId: string) => {
+    const next = modelTextureLayers.filter((l) => l.id !== layerId);
+    void recomposite3DTextureLayers(next);
+  };
+
+  const handleUpload3DModel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setScanning3D(true);
+    setAiError(null);
+    try {
+      // Dispose previous 3D model session cleanly
+      modelSessionRef.current?.dispose();
+      modelSessionRef.current = null;
+      setModelTextureLayers([]);
+
+      const { session, initialScan } = await load3DModelSession(file);
+      modelSessionRef.current = session;
+      const bp = await applyScannedResultToStudio(initialScan, true);
+      onNotify(
+        initialScan.hasAnyEmbeddedTexture
+          ? `Modelo 3D "${file.name}" cargado (${initialScan.meshCount} mallas) · ${bp.summary}`
+          : `Modelo 3D "${file.name}" cargado sin texturas integradas · Añade sus capas de textura abajo`
       );
     } catch (err: any) {
       setAiError(err?.message || 'Error al cargar el modelo 3D (.glb/.obj/.fbx)');
@@ -491,7 +631,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const img = new Image();
       img.onload = () => {
         if (side === 'front') {
+          modelSessionRef.current?.dispose();
+          modelSessionRef.current = null;
           setScanned3DInfo(null);
+          setModelTextureLayers([]);
           setFrontImg(img);
           setFrontDataUrl(dataUrl);
           setFrontName(file.name);
@@ -1051,6 +1194,14 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         onChange={handleUpload3DModel}
       />
       <input
+        ref={modelTexInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        style={{ display: 'none' }}
+        onChange={handleAdd3DTextureLayers}
+      />
+      <input
         ref={frontInputRef}
         type="file"
         accept="image/png,image/jpeg,image/webp"
@@ -1307,6 +1458,219 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 : 'Subir Modelo 3D (.GLB / .OBJ / .FBX)'}
             </span>
           </button>
+
+          {/* Blender-Style 3D Model Texture Layers Panel (for untextured .glb/.obj/.fbx or multi-layer shaders!) */}
+          {scanned3DInfo ? (
+            <div className="model3d-tex-card">
+              <div className="section-title" style={{ marginBottom: 2 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Layers size={12} className="accent-icon" />
+                  Texturas del Modelo 3D (Capas)
+                </span>
+                <span className="ai-chip">
+                  {applying3DTextures
+                    ? 'Aplicando...'
+                    : modelTextureLayers.length > 0
+                    ? `${modelTextureLayers.length} capa(s)`
+                    : scanned3DInfo.hasAnyEmbeddedTexture
+                    ? `${scanned3DInfo.materialSlots.length} mat.`
+                    : 'Sin textura'}
+                </span>
+              </div>
+              <p className="action-card-sub" style={{ margin: 0 }}>
+                {scanned3DInfo.hasAnyEmbeddedTexture
+                  ? 'Apila texturas extra (Color Base, Normal, Rugosidad, Alfa) por material o encima del modelo como en Blender.'
+                  : 'Este modelo 3D no trae texturas puestas. Sube sus imágenes PNG/JPG en capas y asígnalas a cada material como en Blender.'}
+              </p>
+
+              <button
+                className="btn btn-amber"
+                style={{ padding: '6px 8px', fontSize: 11 }}
+                disabled={applying3DTextures}
+                onClick={() => modelTexInputRef.current?.click()}
+                title="Selecciona una o varias texturas (PNG/JPG/WEBP) para apilarlas sobre el modelo 3D"
+              >
+                {applying3DTextures ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Plus size={13} />
+                )}
+                <span>Añadir Texturas en Capas (PNG / JPG)</span>
+              </button>
+
+              {modelTextureLayers.length > 0 && (
+                <div className="tex3d-layer-list">
+                  {[...modelTextureLayers].reverse().map((layer, revIdx) => {
+                    const realIdx = modelTextureLayers.length - 1 - revIdx;
+                    const isTop = realIdx === modelTextureLayers.length - 1;
+                    const isBottom = realIdx === 0;
+                    return (
+                      <div
+                        key={layer.id}
+                        className={`tex3d-layer-item ${!layer.visible ? 'is-hidden' : ''}`}
+                      >
+                        <div className="tex3d-layer-top">
+                          <img
+                            src={layer.dataUrl}
+                            alt={layer.name}
+                            className="tex3d-thumb"
+                          />
+                          <div className="tex3d-name" title={layer.name}>
+                            {layer.name}
+                          </div>
+                          <div className="tex3d-actions">
+                            <button
+                              type="button"
+                              className="icon-btn-xs"
+                              title={layer.visible ? 'Ocultar capa' : 'Mostrar capa'}
+                              onClick={() =>
+                                handleUpdate3DTextureLayer(layer.id, {
+                                  visible: !layer.visible,
+                                })
+                              }
+                            >
+                              {layer.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn-xs"
+                              disabled={isTop}
+                              title="Subir capa"
+                              onClick={() => handleMove3DTextureLayer(layer.id, 'up')}
+                            >
+                              <ArrowUp size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn-xs"
+                              disabled={isBottom}
+                              title="Bajar capa"
+                              onClick={() => handleMove3DTextureLayer(layer.id, 'down')}
+                            >
+                              <ArrowDown size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn-xs danger"
+                              title="Quitar capa"
+                              onClick={() => handleDelete3DTextureLayer(layer.id)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Material Slot Target (like Blender Material Properties) */}
+                        <select
+                          className="select-input tex3d-select"
+                          value={layer.targetMaterialId}
+                          title="Material del modelo 3D donde se aplica esta capa"
+                          onChange={(e) =>
+                            handleUpdate3DTextureLayer(layer.id, {
+                              targetMaterialId: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="all">
+                            Todas las mallas ({scanned3DInfo.materialSlots.length} mat.)
+                          </option>
+                          {scanned3DInfo.materialSlots.map((slot) => (
+                            <option key={slot.id} value={slot.id}>
+                              Material: {slot.name} ({slot.meshCount})
+                            </option>
+                          ))}
+                        </select>
+
+                        {/* Channel (Albedo/Normal/Roughness/Alpha) + Blend Mode */}
+                        <div className="tex3d-row-2">
+                          <select
+                            className="select-input tex3d-select"
+                            value={layer.channel}
+                            title="Canal de mapa de textura (como Shader de Blender)"
+                            onChange={(e) =>
+                              handleUpdate3DTextureLayer(layer.id, {
+                                channel: e.target.value as TextureMapChannel,
+                              })
+                            }
+                          >
+                            <option value="albedo">Color Base</option>
+                            <option value="normal">Normal / Relieve</option>
+                            <option value="roughness">Rugosidad</option>
+                            <option value="alpha">Alfa / Recorte</option>
+                          </select>
+
+                          <select
+                            className="select-input tex3d-select"
+                            value={layer.blendMode}
+                            disabled={layer.channel !== 'albedo'}
+                            title="Modo de mezcla de la capa"
+                            onChange={(e) =>
+                              handleUpdate3DTextureLayer(layer.id, {
+                                blendMode: e.target.value as TextureLayerBlend,
+                              })
+                            }
+                          >
+                            <option value="source-over">Normal</option>
+                            <option value="multiply">Multiplicar</option>
+                            <option value="overlay">Superponer</option>
+                            <option value="screen">Trama</option>
+                          </select>
+                        </div>
+
+                        {/* Opacity + Flip-Y UV toggle */}
+                        <div className="tex3d-bottom-row">
+                          <div className="tex3d-opacity-wrap">
+                            <span>{Math.round(layer.opacity * 100)}%</span>
+                            <input
+                              type="range"
+                              min={0.05}
+                              max={1}
+                              step={0.05}
+                              value={layer.opacity}
+                              disabled={layer.channel !== 'albedo'}
+                              onChange={(e) =>
+                                handleUpdate3DTextureLayer(layer.id, {
+                                  opacity: Number(e.target.value),
+                                })
+                              }
+                            />
+                          </div>
+                          <label
+                            className="tex3d-flipy"
+                            title="Invierte verticalmente el mapeo UV (útil si la textura aparece al revés en GLB u OBJ)"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={layer.flipY}
+                              onChange={(e) =>
+                                handleUpdate3DTextureLayer(layer.id, {
+                                  flipY: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>Flip Y</span>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              className="btn btn-ghost"
+              style={{ padding: '5px 8px', fontSize: 11, opacity: 0.72 }}
+              onClick={() => {
+                onNotify('Primero sube un archivo .GLB, .GLTF, .OBJ o .FBX para añadirle sus texturas en capas');
+                model3DInputRef.current?.click();
+              }}
+              title="Sube primero un modelo 3D (.GLB/.OBJ/.FBX) para poder añadirle texturas en capas estilo Blender"
+            >
+              <Layers size={12} />
+              <span>+ Añadir Texturas en Capas al 3D (Blender)</span>
+            </button>
+          )}
 
           {/* Dual Image Upload Buttons (Front + Back PNG/JPG) */}
           <div className="pill-grid-2">
