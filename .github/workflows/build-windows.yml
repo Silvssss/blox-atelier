@@ -40,23 +40,19 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: BloxAtelier Studio v1.2.0 — App Nativa de PC (Windows .exe)
+          tag_name: v1.3.0
+          name: BloxAtelier Studio v1.3.0 — Multi-IA + Adaptador 3D Pose T (Windows .exe)
           body: |
-            ## BloxAtelier Studio v1.2.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.3.0 (Aplicación Nativa para PC)
 
-            Descarga directa sin instalar Node.js ni usar consola:
-            - **`BloxAtelier-Studio-Portable.exe`** — Solo haz doble clic y úsala al instante.
-            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo en Escritorio.
+            Descarga directa sin instalar Node.js ni consola:
+            - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
+            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo.
 
-            ### Novedades de v1.2.0
-            - **Simetría corregida y 100% fiable**: ahora detecta trazos rápidos, bordes de caras UV y también aplica espejo a formas (líneas, rectángulos, elipses) tanto en Torso como en Brazos/Piernas.
-            - **Mover con Clic Derecho + Zoom mejorado (2D y 3D)**:
-              - En el diagrama 2D: **clic derecho + arrastrar** para mover el lienzo y **rueda del ratón con zoom hacia el cursor hasta 1200%**.
-              - En el modelo 3D: **clic izquierdo** para rotar, **clic derecho** para desplazar/mover la cámara sobre cualquier zona y zoom cercano para inspeccionar detalles.
-            - **Nuevo Panel de IA (`IA`)**:
-              - **Asistente Creativo**: funciona gratis offline (IA Local) o conectando **tu propia IA** (Google Gemini, OpenAI GPT-4o, Ollama Local o APIs compatibles como DeepSeek/Groq/OpenRouter) para crear diseños o añadir detalles editables en 1 clic.
-              - **Adaptador de Modelo 3D Antropomórfico / Imagen → Ropa Roblox `585×559`**: sube cualquier personaje 3D o prenda, calibra las zonas de Torso y Extremidades (manualmente o con IA Visión), recorta el fondo y proyéctalo directamente a las 18 caras UV con envoltura de espalda/costados y sombreado automático.
+            ### Novedades de v1.3.0
+            - **Selector visual de IA siempre visible en el Panel IA**: elige con 1 clic entre **IA Local Gratis (Offline)**, **Google Gemini** (Visión + Generación directa de texturas), **OpenAI ChatGPT / GPT-Image**, **Anthropic Claude**, **OpenRouter**, **DeepSeek**, **Groq**, **Ollama Local en tu PC** o cualquier endpoint compatible.
+            - **Adaptador 3D Dual (Frente + Espalda) con soporte Pose T**: sube la vista frontal y trasera de tu modelo 3D antropomórfico; los brazos horizontales en **Pose T** se rotan automáticamente ±90° para encajar perfecto en las mangas verticales de Roblox, y puedes adaptar **Camisa + Pantalón (Set Completo)** en 1 clic.
+            - **Rasgos Corporales Estilizados + Color del Cuerpo**: cuentagotas directo sobre la imagen 3D para capturar el tono exacto del cuerpo, sincronización automática con el Avatar 3D, y pestaña dedicada **Cuerpo** para generar sombreado estilizado de contorno de pecho/torso, abdomen, cintura, ombligo, clavículas y espalda respetando el color corporal.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

@@ -500,6 +500,57 @@ select {
   overflow: hidden;
   padding: 4px;
 }
+.ai-ref-preview-box.picking-active {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 2px var(--amber-soft);
+  cursor: crosshair;
+}
+
+.ai-provider-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-provider-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-inline-settings {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.body-color-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.ai-img-gen-box {
+  margin-top: 4px;
+  padding: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 
 .ai-ref-canvas {
   width: 100%;

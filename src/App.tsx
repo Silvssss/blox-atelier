@@ -106,7 +106,11 @@ import { CanvasEditor } from './components/CanvasEditor';
 import { Avatar3DPreview } from './components/Avatar3DPreview';
 import { ColorPickerPanel } from './components/ColorPickerPanel';
 import { AIAssistantPanel } from './components/AIAssistantPanel';
-import { AIClothingPlan } from './engine/aiClothingEngine';
+import {
+  AIClothingPlan,
+  generateStylizedAnatomyLayer,
+  StylizedAnatomyOptions,
+} from './engine/aiClothingEngine';
 import {
   exportCanvasPNG,
   exportDataUrlPNG,
@@ -1011,33 +1015,132 @@ export default function App() {
     showToast('Plan de IA aplicado en capas editables');
   };
 
-  // Apply an adapted anthropomorphic 3D image / reference photo onto the 585x559 Roblox UV template
-  const handleApplyAdaptedCanvas = (
+  // Apply adapted 3D model onto a single garment (Shirt or Pants)
+  const handleApplyAdaptedGarment = (
+    targetGarment: GarmentType,
     adaptedCanvas: HTMLCanvasElement,
     label: string,
-    addShading: boolean,
-    dominantColor: string,
-    accentColor: string
+    options: {
+      addShading: boolean;
+      anatomyOpts?: StylizedAnatomyOptions;
+      dominantColor: string;
+      accentColor: string;
+      syncSkinColor?: string;
+    }
   ) => {
-    pushUndoSnapshot();
+    pushUndoSnapshot(targetGarment);
+    const setter = targetGarment === 'shirt' ? setShirtState : setPantsState;
     const adaptedLayer = createLayer(label);
     adaptedLayer.canvas.getContext('2d')!.drawImage(adaptedCanvas, 0, 0);
 
-    const nextLayers = [...currentGarmentState.layers, adaptedLayer];
-    if (addShading) {
-      nextLayers.push(
-        generateShadingLayer(garment === 'shirt' ? 'hoodie' : 'denim', 0.48)
+    const newLayers = [adaptedLayer];
+    if (options.anatomyOpts?.enabled) {
+      newLayers.push(generateStylizedAnatomyLayer(targetGarment, options.anatomyOpts));
+    }
+    if (options.addShading) {
+      newLayers.push(
+        generateShadingLayer(targetGarment === 'shirt' ? 'jacket' : 'denim', 0.42)
       );
     }
 
-    handleSetPrimaryColor(dominantColor);
-    setSecondaryColor(accentColor);
+    handleSetPrimaryColor(options.dominantColor);
+    setSecondaryColor(options.accentColor);
+    if (options.syncSkinColor) setSkinColor(options.syncSkinColor);
+
+    setter({
+      layers: newLayers,
+      activeLayerId: adaptedLayer.id,
+      decals: [],
+      texts: [],
+    });
+    showToast(
+      `Modelo 3D adaptado a ${targetGarment === 'shirt' ? 'Camisa' : 'Pantalón'} 585×559`
+    );
+  };
+
+  // Apply BOTH Shirt + Pants simultaneously from Front & Back 3D character views!
+  const handleApplyFullOutfitAdaptation = (payload: {
+    shirtCanvas: HTMLCanvasElement;
+    pantsCanvas: HTMLCanvasElement;
+    label: string;
+    addShading: boolean;
+    anatomyOpts?: StylizedAnatomyOptions;
+    dominantColor: string;
+    accentColor: string;
+    syncSkinColor?: string;
+  }) => {
+    pushUndoSnapshot('shirt');
+    pushUndoSnapshot('pants');
+
+    const shirtBase = createLayer(`${payload.label} (Camisa)`);
+    shirtBase.canvas.getContext('2d')!.drawImage(payload.shirtCanvas, 0, 0);
+    const shirtLayers = [shirtBase];
+    if (payload.anatomyOpts?.enabled) {
+      shirtLayers.push(generateStylizedAnatomyLayer('shirt', payload.anatomyOpts));
+    }
+    if (payload.addShading) {
+      shirtLayers.push(generateShadingLayer('jacket', 0.42));
+    }
+
+    const pantsBase = createLayer(`${payload.label} (Pantalón)`);
+    pantsBase.canvas.getContext('2d')!.drawImage(payload.pantsCanvas, 0, 0);
+    const pantsLayers = [pantsBase];
+    if (payload.addShading) {
+      pantsLayers.push(generateShadingLayer('denim', 0.42));
+    }
+
+    handleSetPrimaryColor(payload.dominantColor);
+    setSecondaryColor(payload.accentColor);
+    if (payload.syncSkinColor) setSkinColor(payload.syncSkinColor);
+
+    setShirtState({
+      layers: shirtLayers,
+      activeLayerId: shirtBase.id,
+      decals: [],
+      texts: [],
+    });
+    setPantsState({
+      layers: pantsLayers,
+      activeLayerId: pantsBase.id,
+      decals: [],
+      texts: [],
+    });
+    showToast('Set completo (Camisa + Pantalón + Rasgos) adaptado desde el modelo 3D');
+  };
+
+  // Add standalone Stylized Body & Anatomy Shading layer
+  const handleApplyAnatomyLayer = (opts: StylizedAnatomyOptions) => {
+    pushUndoSnapshot();
+    const layer = generateStylizedAnatomyLayer(garment, opts);
     setCurrentGarmentState((prev) => ({
       ...prev,
-      layers: nextLayers,
-      activeLayerId: adaptedLayer.id,
+      layers: [...prev.layers, layer],
+      activeLayerId: layer.id,
     }));
-    showToast('Imagen / Modelo 3D adaptado a plantilla Roblox 585×559');
+    showToast('Capa de rasgos corporales estilizados agregada');
+  };
+
+  // Import a direct AI-generated Roblox texture image URL into a new editable layer
+  const handleApplyGeneratedTextureUrl = (dataUrl: string, label: string) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      pushUndoSnapshot();
+      const nl = createLayer(label);
+      const ctx = nl.canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+      clearDeadSpaceOnCanvas(nl.canvas, 0);
+      setCurrentGarmentState((prev) => ({
+        ...prev,
+        layers: [...prev.layers, nl],
+        activeLayerId: nl.id,
+      }));
+      showToast(`Textura generada por ${label} aplicada en nueva capa`);
+    };
+    img.onerror = () => {
+      showToast('No se pudo cargar la imagen generada por la IA');
+    };
+    img.src = dataUrl;
   };
 
   // Decal & Text Actions
@@ -1459,15 +1562,20 @@ export default function App() {
               />
             )}
 
-            {/* TAB 2: AI ASSISTANT & ANTHROPOMORPHIC 3D ADAPTER */}
+            {/* TAB 2: AI ASSISTANT & DUAL-VIEW ANTHROPOMORPHIC 3D ADAPTER */}
             {leftTab === 'ai' && (
               <AIAssistantPanel
                 garment={garment}
                 primaryColor={brushColor}
                 secondaryColor={secondaryColor}
+                skinColor={skinColor}
                 activeCompositeCanvas={activeCompositeCanvas}
+                onSyncSkinColor={setSkinColor}
                 onApplyAIPlan={handleApplyAIPlan}
-                onApplyAdaptedCanvas={handleApplyAdaptedCanvas}
+                onApplyAdaptedGarment={handleApplyAdaptedGarment}
+                onApplyFullOutfitAdaptation={handleApplyFullOutfitAdaptation}
+                onApplyAnatomyLayer={handleApplyAnatomyLayer}
+                onApplyGeneratedTextureUrl={handleApplyGeneratedTextureUrl}
                 onNotify={showToast}
               />
             )}
