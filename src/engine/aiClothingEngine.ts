@@ -1002,118 +1002,60 @@ export function unwrapToBlockyR6(
   const outImg = outCtx.createImageData(W, H);
   const dst = outImg.data;
 
-  // Step 2: Scanline horizontal foreground run detection (picks main body mass closest to center)
-  const rawLeft = new Float32Array(H);
-  const rawRight = new Float32Array(H);
-  const valid = new Uint8Array(H);
-  const spans: number[] = [];
+  // Step 2: Uniform Shape-Preserving R6 Horizontal Fit (NO row-by-row melting/warping!)
+  // Collects the outer horizontal bounds of opaque clothing/body pixels and scales the entire
+  // garment uniformly so it reaches the R6 block edges while keeping 100% of its real silhouette!
+  const leftEdges: number[] = [];
+  const rightEdges: number[] = [];
 
   for (let y = 0; y < H; y++) {
-    let bestScore = -1e9;
-    let bestL = 0;
-    let bestR = W - 1;
-    let found = false;
-
-    let x = 0;
-    while (x < W) {
-      while (x < W && srcData[(y * W + x) * 4 + 3] <= 80) x++;
-      if (x >= W) break;
-      const runL = x;
-      while (x < W && srcData[(y * W + x) * 4 + 3] > 80) x++;
-      const runR = x - 1;
-      const runW = runR - runL + 1;
-      if (runW >= 3) {
-        const runCenter = (runL + runR) * 0.5;
-        // Prefer wide contiguous runs near horizontal center (ignores neighboring limb slivers at corners)
-        const score = runW * 1.35 - Math.abs(runCenter - W * 0.5) * 0.85;
-        if (score > bestScore) {
-          bestScore = score;
-          bestL = runL;
-          bestR = runR;
-          found = true;
-        }
+    let rowL = -1;
+    let rowR = -1;
+    for (let x = 0; x < W; x++) {
+      if (srcData[(y * W + x) * 4 + 3] > 85) {
+        if (rowL === -1) rowL = x;
+        rowR = x;
       }
     }
-
-    if (found) {
-      rawLeft[y] = bestL;
-      rawRight[y] = bestR;
-      valid[y] = 1;
-      spans.push(bestR - bestL + 1);
+    if (rowL !== -1 && rowR - rowL >= 3) {
+      leftEdges.push(rowL);
+      rightEdges.push(rowR);
     }
   }
 
-  // If image had almost no transparent background (already full-width), just copy directly
-  const hasSilhouette = spans.length >= 6;
+  const strength = Math.max(0, Math.min(1, opts.blockyStrength));
+  const hasSilhouette = leftEdges.length >= 6 && strength > 0.01;
+
   if (!hasSilhouette) {
     dst.set(srcData);
   } else {
-    // Interpolate any missing rows linearly from nearest valid neighbors
-    for (let y = 0; y < H; y++) {
-      if (valid[y]) continue;
-      let up = y - 1;
-      while (up >= 0 && !valid[up]) up--;
-      let dn = y + 1;
-      while (dn < H && !valid[dn]) dn++;
-      if (up >= 0 && dn < H) {
-        const t = (y - up) / (dn - up);
-        rawLeft[y] = rawLeft[up] + (rawLeft[dn] - rawLeft[up]) * t;
-        rawRight[y] = rawRight[up] + (rawRight[dn] - rawRight[up]) * t;
-      } else if (up >= 0) {
-        rawLeft[y] = rawLeft[up];
-        rawRight[y] = rawRight[up];
-      } else if (dn < H) {
-        rawLeft[y] = rawLeft[dn];
-        rawRight[y] = rawRight[dn];
-      } else {
-        rawLeft[y] = 0;
-        rawRight[y] = W - 1;
-      }
+    // Use 8th / 92nd percentiles so isolated 1px fringe pixels don't shrink the garment,
+    // while wide bust/shoulder/hip edges fit cleanly edge-to-edge without any shape distortion!
+    leftEdges.sort((a, b) => a - b);
+    rightEdges.sort((a, b) => a - b);
+    const pLow = Math.floor(leftEdges.length * 0.08);
+    const pHigh = Math.min(rightEdges.length - 1, Math.floor(rightEdges.length * 0.92));
+
+    const globalL = Math.max(0, leftEdges[pLow] + 0.5);
+    const globalR = Math.min(W - 1, rightEdges[pHigh] - 0.5);
+
+    // Cap maximum horizontal magnification to 1.65x so narrow necklines/straps never blow up
+    const rawSpan = Math.max(8, globalR - globalL);
+    const minAllowedSpan = W / 1.65;
+    let fitL = globalL;
+    let fitR = globalR;
+    if (rawSpan < minAllowedSpan) {
+      const mid = (globalL + globalR) * 0.5;
+      fitL = Math.max(0, mid - minAllowedSpan * 0.5);
+      fitR = Math.min(W - 1, mid + minAllowedSpan * 0.5);
     }
 
-    // Gently guard ultra-narrow neck tips (<34% of median width) from over-zooming
-    spans.sort((a, b) => a - b);
-    const medSpan = spans[Math.floor(spans.length * 0.5)] || W * 0.5;
-    const minSafeSpan = Math.max(8, medSpan * 0.36);
+    const srcL = fitL * strength;
+    const srcR = W - 1 - (W - 1 - fitR) * strength;
+    const span = Math.max(1, srcR - srcL);
+
+    // Uniform bilinear horizontal resample: identical mapping for EVERY row -> 0% silhouette deformation!
     for (let y = 0; y < H; y++) {
-      const span = rawRight[y] - rawLeft[y] + 1;
-      if (span < minSafeSpan) {
-        const mid = (rawLeft[y] + rawRight[y]) * 0.5;
-        rawLeft[y] = Math.max(0, mid - minSafeSpan * 0.5);
-        rawRight[y] = Math.min(W - 1, mid + minSafeSpan * 0.5);
-      }
-    }
-
-    // Smooth left & right boundaries vertically (9-tap triangular kernel) for silky R6 lines
-    const smoothL = new Float32Array(H);
-    const smoothR = new Float32Array(H);
-    const radius = 4;
-    for (let y = 0; y < H; y++) {
-      let sumL = 0,
-        sumR = 0,
-        wSum = 0;
-      for (let k = -radius; k <= radius; k++) {
-        const yy = Math.max(0, Math.min(H - 1, y + k));
-        const weight = radius + 1 - Math.abs(k);
-        sumL += rawLeft[yy] * weight;
-        sumR += rawRight[yy] * weight;
-        wSum += weight;
-      }
-      smoothL[y] = sumL / wSum;
-      smoothR[y] = sumR / wSum;
-    }
-
-    const strength = Math.max(0, Math.min(1, opts.blockyStrength));
-
-    // Bilinear horizontal scanline resample from [srcL .. srcR] -> [0 .. W-1]
-    for (let y = 0; y < H; y++) {
-      // Slight 0.5px inset trims anti-aliased gray studio halo along outer silhouette border!
-      const insetL = Math.min(W - 2, smoothL[y] + 0.65);
-      const insetR = Math.max(insetL + 1, smoothR[y] - 0.65);
-      const srcL = insetL * strength;
-      const srcR = (W - 1) - ((W - 1) - insetR) * strength;
-      const span = Math.max(1, srcR - srcL);
-
       for (let dx = 0; dx < W; dx++) {
         const sx = srcL + (dx / Math.max(1, W - 1)) * span;
         const x0 = Math.max(0, Math.min(W - 1, Math.floor(sx)));
@@ -1131,14 +1073,13 @@ export function unwrapToBlockyR6(
         if (outA < 4) {
           dst[di] = dst[di + 1] = dst[di + 2] = dst[di + 3] = 0;
         } else {
-          // Premultiplied blend prevents dark studio-edge fringe
           const w0 = (1 - f) * a0;
           const w1 = f * a1;
           const wTot = w0 + w1 || 1;
           dst[di] = Math.round((srcData[i0] * w0 + srcData[i1] * w1) / wTot);
           dst[di + 1] = Math.round((srcData[i0 + 1] * w0 + srcData[i1 + 1] * w1) / wTot);
           dst[di + 2] = Math.round((srcData[i0 + 2] * w0 + srcData[i1 + 2] * w1) / wTot);
-          dst[di + 3] = Math.min(255, Math.round(outA * 1.08));
+          dst[di + 3] = Math.min(255, Math.round(outA * 1.05));
         }
       }
     }
@@ -1366,13 +1307,74 @@ function buildSeamlessCapCanvas(
 }
 
 /**
- * Dual-View (Front + Optional Back) 3D Anthropomorphic Model -> Cubic Roblox R6 585x559 UV Engine!
+/**
+ * Detects the tight horizontal profile bounding box on a Side View (Lat. Der / Lat. Izq)
+ * within the exact vertical height band [refRect.y .. refRect.y + refRect.h] of the Front view,
+ * ensuring pixel-exact vertical seam alignment with FRENTE & ESPALDA while ignoring head/ponytail!
+ */
+export function autoDetectSideRegion(
+  sideImg: HTMLImageElement,
+  verticalRefRect: NormRect,
+  bgTolerance = 24
+): NormRect {
+  const clean = prepareCleanedSource(sideImg, true, bgTolerance);
+  const w = clean.width;
+  const h = clean.height;
+  const data = clean.getContext('2d')!.getImageData(0, 0, w, h).data;
+
+  const y0 = Math.max(0, Math.floor(verticalRefRect.y * h));
+  const y1 = Math.min(h - 1, Math.ceil((verticalRefRect.y + verticalRefRect.h) * h));
+
+  const lefts: number[] = [];
+  const rights: number[] = [];
+  for (let y = y0; y <= y1; y++) {
+    let rowL = -1;
+    let rowR = -1;
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 90) {
+        if (rowL === -1) rowL = x;
+        rowR = x;
+      }
+    }
+    if (rowL !== -1 && rowR - rowL >= 4) {
+      lefts.push(rowL);
+      rights.push(rowR);
+    }
+  }
+
+  if (lefts.length < 4) {
+    return {
+      x: 0.34,
+      y: verticalRefRect.y,
+      w: 0.32,
+      h: verticalRefRect.h,
+    };
+  }
+
+  lefts.sort((a, b) => a - b);
+  rights.sort((a, b) => a - b);
+  const minX = lefts[Math.floor(lefts.length * 0.08)];
+  const maxX = rights[Math.min(rights.length - 1, Math.floor(rights.length * 0.92))];
+  const padX = Math.max(2, (maxX - minX) * 0.05);
+
+  const nx = Math.max(0.02, (minX - padX) / w);
+  const nw = Math.max(0.12, Math.min(0.96 - nx, (maxX - minX + padX * 2) / w));
+
+  return {
+    x: nx,
+    y: verticalRefRect.y,
+    w: nw,
+    h: verticalRefRect.h,
+  };
+}
+
+/**
+ * 4-View (Front + Back + Real Side Right & Side Left) 3D Anthropomorphic Model -> Cubic Roblox R6 585x559 UV Engine!
  * Features:
  * - Supports pure Clothing-Only 3D render passes from .GLB/.OBJ/.FBX Blender Material Slots (ZERO skin bleed!)
- * - True edge-to-edge R6 scanline unwrapping (no floating hourglass gaps or thin arm stripes!)
- * - Automatic T-Pose ±90° arm rotation
- * - Optional Smart Skin-to-Transparent R6 Cutout (so clothing is directly usable on any R6 avatar!)
- * - 360° seamless Front->Side->Back wrapping & clean shoulder/waist caps
+ * - True 4-view orthographic side projection onto DER (torso_r), IZQ (torso_l), and outer legs!
+ * - Uniform shape-preserving R6 fit (zero row-by-row melting/deformation!)
+ * - Automatic T-Pose ±90° arm rotation & Smart Skin-to-Transparent R6 Cutout
  */
 export function adaptDualView3DToRobloxUV(
   frontImg: HTMLImageElement,
@@ -1395,6 +1397,15 @@ export function adaptDualView3DToRobloxUV(
     polish2D?: boolean;
     clothesOnlyFront?: HTMLImageElement | null;
     clothesOnlyBack?: HTMLImageElement | null;
+    rightSideImg?: HTMLImageElement | null;
+    leftSideImg?: HTMLImageElement | null;
+    clothesOnlyRight?: HTMLImageElement | null;
+    clothesOnlyLeft?: HTMLImageElement | null;
+    rightSideTorsoRect?: NormRect | null;
+    leftSideTorsoRect?: NormRect | null;
+    rightSideLimbRect?: NormRect | null;
+    leftSideLimbRect?: NormRect | null;
+    useRealSideViews?: boolean;
   }
 ): { canvas: HTMLCanvasElement; dominantColor: string; accentColor: string } {
   // If a real 3D model separated Clothing vs Body materials AND skinCutout is ON,
@@ -1408,6 +1419,12 @@ export function adaptDualView3DToRobloxUV(
   const effectiveBackImg = usePureClothesPass
     ? options.clothesOnlyBack || null
     : backImg;
+  const effectiveRightImg = usePureClothesPass
+    ? options.clothesOnlyRight || options.rightSideImg || null
+    : options.rightSideImg || null;
+  const effectiveLeftImg = usePureClothesPass
+    ? options.clothesOnlyLeft || options.leftSideImg || null
+    : options.leftSideImg || null;
 
   const frontClean = prepareCleanedSource(
     effectiveFrontImg,
@@ -1421,6 +1438,22 @@ export function adaptDualView3DToRobloxUV(
         options.bgTolerance
       )
     : null;
+  const rightSideClean =
+    (options.useRealSideViews ?? true) && effectiveRightImg
+      ? prepareCleanedSource(
+          effectiveRightImg,
+          usePureClothesPass && options.clothesOnlyRight ? false : options.removeBg,
+          options.bgTolerance
+        )
+      : null;
+  const leftSideClean =
+    (options.useRealSideViews ?? true) && effectiveLeftImg
+      ? prepareCleanedSource(
+          effectiveLeftImg,
+          usePureClothesPass && options.clothesOnlyLeft ? false : options.removeBg,
+          options.bgTolerance
+        )
+      : null;
 
   const sampleRegionPalette = (src: HTMLCanvasElement, rect: NormRect) => {
     const sx = Math.max(0, Math.floor(rect.x * src.width));
@@ -1482,14 +1515,19 @@ export function adaptDualView3DToRobloxUV(
   const baseFill = options.respectBodyColor ? options.bodyColor : torsoPalette.dom;
 
   /**
-   * Extract a transparent-background crop (rotated if T-Pose arm), then unwrap edge-to-edge into a cubic R6 face!
+   * Extract a transparent-background crop (rotated if T-Pose arm), then unwrap cleanly into a cubic R6 face!
    */
   const extractAndUnwrapR6 = (
     src: HTMLCanvasElement,
     norm: NormRect,
     destW: number,
     destH: number,
-    opts?: { rotateDeg?: number; flipX?: boolean; trimVertical?: boolean }
+    opts?: {
+      rotateDeg?: number;
+      flipX?: boolean;
+      trimVertical?: boolean;
+      forceSkinCutout?: boolean;
+    }
   ): HTMLCanvasElement => {
     const tmp = document.createElement('canvas');
     tmp.width = destW;
@@ -1520,7 +1558,7 @@ export function adaptDualView3DToRobloxUV(
     const unwrapped = unwrapToBlockyR6(tmp, {
       trimVertical: usePureClothesPass ? false : (opts?.trimVertical ?? true),
       blockyStrength: useBlockyR6 ? 1 : 0,
-      skinCutout: useSkinCutout,
+      skinCutout: opts?.forceSkinCutout ?? useSkinCutout,
       bodyColor: options.bodyColor,
       skinTolerance: skinTol,
       polish2D: usePolish2D,
@@ -1579,7 +1617,7 @@ export function adaptDualView3DToRobloxUV(
   const torsoYOff = garment === 'pants' ? 90 : 0;
   const torsoH = 128 - torsoYOff;
 
-  // --- 1. PROJECT CUBIC R6 TORSO (FRONT + BACK + 360° SIDES!) ---
+  // --- 1. PROJECT CUBIC R6 TORSO (FRONT + BACK + REAL OR WRAPPED SIDES!) ---
   const frontTorsoCrop = extractAndUnwrapR6(frontClean, regions.torso, 128, torsoH, {
     trimVertical: garment === 'shirt',
   });
@@ -1604,7 +1642,17 @@ export function adaptDualView3DToRobloxUV(
     }
   }
 
-  if (options.autoWrapSides) {
+  // Real Lateral Right (DER / torso_r) and Lateral Left (IZQ / torso_l) projection!
+  if (rightSideClean) {
+    const rSideRect =
+      options.rightSideTorsoRect ||
+      autoDetectSideRegion(options.rightSideImg || effectiveRightImg!, regions.torso, options.bgTolerance);
+    const rSideCrop = extractAndUnwrapR6(rightSideClean, rSideRect, 64, torsoH, {
+      trimVertical: false,
+      forceSkinCutout: usePureClothesPass && Boolean(options.clothesOnlyRight) ? false : (options.skinCutout ?? true),
+    });
+    blitToFace(rSideCrop, 'torso_r', torsoYOff);
+  } else if (options.autoWrapSides) {
     const rSide = buildSeamlessSideCanvas(
       frontTorsoCrop,
       backTorsoCrop,
@@ -1613,6 +1661,19 @@ export function adaptDualView3DToRobloxUV(
       64,
       torsoH
     );
+    blitToFace(rSide, 'torso_r', torsoYOff);
+  }
+
+  if (leftSideClean) {
+    const lSideRect =
+      options.leftSideTorsoRect ||
+      autoDetectSideRegion(options.leftSideImg || effectiveLeftImg!, regions.torso, options.bgTolerance);
+    const lSideCrop = extractAndUnwrapR6(leftSideClean, lSideRect, 64, torsoH, {
+      trimVertical: false,
+      forceSkinCutout: usePureClothesPass && Boolean(options.clothesOnlyLeft) ? false : (options.skinCutout ?? true),
+    });
+    blitToFace(lSideCrop, 'torso_l', torsoYOff);
+  } else if (options.autoWrapSides) {
     const lSide = buildSeamlessSideCanvas(
       frontTorsoCrop,
       backTorsoCrop,
@@ -1621,9 +1682,10 @@ export function adaptDualView3DToRobloxUV(
       64,
       torsoH
     );
-    blitToFace(rSide, 'torso_r', torsoYOff);
     blitToFace(lSide, 'torso_l', torsoYOff);
+  }
 
+  if (options.autoWrapSides) {
     if (garment === 'shirt') {
       const topCap = buildSeamlessCapCanvas(frontTorsoCrop, backTorsoCrop, 'top', 128, 64);
       blitToFace(topCap, 'torso_up', 0);
@@ -1632,7 +1694,7 @@ export function adaptDualView3DToRobloxUV(
     blitToFace(botCap, 'torso_down', 0);
   }
 
-  // --- 2. PROJECT CUBIC R6 LIMBS (T-POSE ±90° ROTATION + FULL-WIDTH UNWRAP!) ---
+  // --- 2. PROJECT CUBIC R6 LIMBS (T-POSE ±90° ROTATION + REAL OUTER LEG SIDES!) ---
   const isTPoseShirt = garment === 'shirt' && pose === 't-pose';
   const rightFrontRot = isTPoseShirt ? -90 : 0;
   const leftFrontRot = isTPoseShirt ? 90 : 0;
@@ -1679,14 +1741,25 @@ export function adaptDualView3DToRobloxUV(
     lBackCrop = flipCanvasX(lFrontCrop);
   }
 
-  // Blit Right Limb faces with 360° seamless outer/inner sides
+  // Blit Right Limb faces (use real Lateral Right for outer right leg on Pants!)
   blitToFace(rFrontCrop, 'right_front');
   blitToFace(rBackCrop, 'right_back');
-  if (options.autoWrapSides) {
+  if (garment === 'pants' && rightSideClean) {
+    const rLegSideRect =
+      options.rightSideLimbRect ||
+      autoDetectSideRegion(options.rightSideImg || effectiveRightImg!, regions.rightLimb, options.bgTolerance);
+    const rOuterLeg = extractAndUnwrapR6(rightSideClean, rLegSideRect, 64, 128, {
+      trimVertical: false,
+      forceSkinCutout: usePureClothesPass && Boolean(options.clothesOnlyRight) ? false : (options.skinCutout ?? true),
+    });
+    blitToFace(rOuterLeg, 'right_r');
+  } else if (options.autoWrapSides) {
     blitToFace(
       buildSeamlessSideCanvas(rFrontCrop, rBackCrop, 'left', 'right', 64, 128),
       'right_r'
     );
+  }
+  if (options.autoWrapSides) {
     blitToFace(
       buildSeamlessSideCanvas(rFrontCrop, rBackCrop, 'right', 'left', 64, 128),
       'right_l'
@@ -1695,14 +1768,25 @@ export function adaptDualView3DToRobloxUV(
     blitToFace(buildSeamlessCapCanvas(rFrontCrop, rBackCrop, 'bottom', 64, 64), 'right_down');
   }
 
-  // Blit Left Limb faces with 360° seamless outer/inner sides
+  // Blit Left Limb faces (use real Lateral Left for outer left leg on Pants!)
   blitToFace(lFrontCrop, 'left_front');
   blitToFace(lBackCrop, 'left_back');
-  if (options.autoWrapSides) {
+  if (garment === 'pants' && leftSideClean) {
+    const lLegSideRect =
+      options.leftSideLimbRect ||
+      autoDetectSideRegion(options.leftSideImg || effectiveLeftImg!, regions.leftLimb, options.bgTolerance);
+    const lOuterLeg = extractAndUnwrapR6(leftSideClean, lLegSideRect, 64, 128, {
+      trimVertical: false,
+      forceSkinCutout: usePureClothesPass && Boolean(options.clothesOnlyLeft) ? false : (options.skinCutout ?? true),
+    });
+    blitToFace(lOuterLeg, 'left_l');
+  } else if (options.autoWrapSides) {
     blitToFace(
       buildSeamlessSideCanvas(lFrontCrop, lBackCrop, 'right', 'left', 64, 128),
       'left_l'
     );
+  }
+  if (options.autoWrapSides) {
     blitToFace(
       buildSeamlessSideCanvas(lFrontCrop, lBackCrop, 'left', 'right', 64, 128),
       'left_r'

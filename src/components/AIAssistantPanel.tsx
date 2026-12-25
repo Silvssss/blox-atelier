@@ -35,6 +35,7 @@ import {
   AnatomicalRegions,
   askClothingAI,
   autoDetectCharacterRegions,
+  autoDetectSideRegion,
   CharacterPoseMode,
   DEFAULT_AI_CONFIG,
   fetchAvailableGeminiModels,
@@ -191,12 +192,14 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<AIResponseResult | null>(null);
 
-  // --- DUAL-VIEW ANTHROPOMORPHIC & 3D MODEL (.GLB/.OBJ/.FBX) ADAPTER STATE ---
+  // --- 4-VIEW ANTHROPOMORPHIC & 3D MODEL (.GLB/.OBJ/.FBX) ADAPTER STATE ---
   const model3DInputRef = useRef<HTMLInputElement>(null);
   const modelTexInputRef = useRef<HTMLInputElement>(null);
   const modelSessionRef = useRef<Loaded3DModelSession | null>(null);
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
+  const rightSideInputRef = useRef<HTMLInputElement>(null);
+  const leftSideInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [scanning3D, setScanning3D] = useState(false);
@@ -228,10 +231,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [backDataUrl, setBackDataUrl] = useState<string | null>(null);
   const [backName, setBackName] = useState('');
 
+  const [rightImg, setRightImg] = useState<HTMLImageElement | null>(null);
+  const [leftImg, setLeftImg] = useState<HTMLImageElement | null>(null);
+
   const [clothesFrontImg, setClothesFrontImg] = useState<HTMLImageElement | null>(null);
   const [clothesBackImg, setClothesBackImg] = useState<HTMLImageElement | null>(null);
+  const [clothesRightImg, setClothesRightImg] = useState<HTMLImageElement | null>(null);
+  const [clothesLeftImg, setClothesLeftImg] = useState<HTMLImageElement | null>(null);
 
-  const [previewSide, setPreviewSide] = useState<'front' | 'back' | 'clothes'>('front');
+  const [previewSide, setPreviewSide] = useState<'front' | 'back' | 'right' | 'left' | 'clothes'>('front');
   const [poseMode, setPoseMode] = useState<CharacterPoseMode>('t-pose');
   const [regions, setRegions] = useState<AnatomicalRegions>(() =>
     getPoseAnatomyRegions('t-pose', garment)
@@ -239,18 +247,43 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [backRegions, setBackRegions] = useState<AnatomicalRegions>(() =>
     mirrorRegionsForBackView(getPoseAnatomyRegions('t-pose', garment))
   );
+  const [rightSideTorsoRect, setRightSideTorsoRect] = useState<NormRect>({
+    x: 0.34,
+    y: 0.28,
+    w: 0.32,
+    h: 0.24,
+  });
+  const [leftSideTorsoRect, setLeftSideTorsoRect] = useState<NormRect>({
+    x: 0.34,
+    y: 0.28,
+    w: 0.32,
+    h: 0.24,
+  });
+  const [rightSideLimbRect, setRightSideLimbRect] = useState<NormRect>({
+    x: 0.34,
+    y: 0.52,
+    w: 0.32,
+    h: 0.42,
+  });
+  const [leftSideLimbRect, setLeftSideLimbRect] = useState<NormRect>({
+    x: 0.34,
+    y: 0.52,
+    w: 0.32,
+    h: 0.42,
+  });
   const [selectedZone, setSelectedZone] = useState<ZoneKey>('torso');
   const [previewCursor, setPreviewCursor] = useState<string>('grab');
   const dragBoxRef = useRef<{
     mode: 'move' | 'resize';
     zone: ZoneKey;
-    side: 'front' | 'back';
+    side: 'front' | 'back' | 'right' | 'left';
     startNx: number;
     startNy: number;
     origRect: NormRect;
   } | null>(null);
 
   const [blockyR6Fit, setBlockyR6Fit] = useState(true);
+  const [useRealSideViews, setUseRealSideViews] = useState(true);
   const [skinCutout, setSkinCutout] = useState(true);
   const [skinTolerance, setSkinTolerance] = useState(40);
   const [polish2D, setPolish2D] = useState(true);
@@ -280,13 +313,45 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     intensity: 0.72,
   });
 
-  // Active regions for whichever side (Front or Back) is currently displayed
-  const activeRegions = previewSide === 'back' && backImg ? backRegions : regions;
+  // Active regions for whichever view (Front, Back, Side Right, Side Left) is currently displayed
+  const activeRegions: AnatomicalRegions =
+    previewSide === 'back' && backImg
+      ? backRegions
+      : previewSide === 'right' && rightImg
+      ? {
+          torso: rightSideTorsoRect,
+          rightLimb: rightSideLimbRect,
+          leftLimb: rightSideLimbRect,
+        }
+      : previewSide === 'left' && leftImg
+      ? {
+          torso: leftSideTorsoRect,
+          rightLimb: leftSideLimbRect,
+          leftLimb: leftSideLimbRect,
+        }
+      : regions;
+
   const setActiveRegions = (
     updater: (prev: AnatomicalRegions) => AnatomicalRegions
   ) => {
     if (previewSide === 'back' && backImg) {
       setBackRegions(updater);
+    } else if (previewSide === 'right' && rightImg) {
+      const next = updater({
+        torso: rightSideTorsoRect,
+        rightLimb: rightSideLimbRect,
+        leftLimb: rightSideLimbRect,
+      });
+      setRightSideTorsoRect(next.torso);
+      setRightSideLimbRect(next.rightLimb);
+    } else if (previewSide === 'left' && leftImg) {
+      const next = updater({
+        torso: leftSideTorsoRect,
+        rightLimb: leftSideLimbRect,
+        leftLimb: leftSideLimbRect,
+      });
+      setLeftSideTorsoRect(next.torso);
+      setLeftSideLimbRect(next.leftLimb);
     } else {
       setRegions(updater);
     }
@@ -311,14 +376,27 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     } else {
       setBackRegions(mirrorRegionsForBackView(nextFront));
     }
+
+    if (rightImg) {
+      setRightSideTorsoRect(autoDetectSideRegion(rightImg, nextFront.torso, bgTolerance));
+      setRightSideLimbRect(autoDetectSideRegion(rightImg, nextFront.rightLimb, bgTolerance));
+    }
+    if (leftImg) {
+      setLeftSideTorsoRect(autoDetectSideRegion(leftImg, nextFront.torso, bgTolerance));
+      setLeftSideLimbRect(autoDetectSideRegion(leftImg, nextFront.leftLimb, bgTolerance));
+    }
   }, [garment, poseMode]);
 
-  // Draw annotated interactive anatomical boxes over Front, Back, or Clothing-Only reference image
+  // Draw annotated interactive anatomical boxes over Front, Back, Lat. Der, Lat. Izq, or Solo Ropa
   useEffect(() => {
     const c = previewCanvasRef.current;
     const activeImg =
       previewSide === 'back' && backImg
         ? backImg
+        : previewSide === 'right' && rightImg
+        ? rightImg
+        : previewSide === 'left' && leftImg
+        ? leftImg
         : previewSide === 'clothes' && clothesFrontImg
         ? clothesFrontImg
         : frontImg;
@@ -348,7 +426,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
       // Label tag
       ctx.fillStyle = '#0f1114d9';
-      ctx.fillRect(rx, ry, Math.min(rw, 52), 13);
+      ctx.fillRect(rx, ry, Math.min(rw, 58), 13);
       ctx.fillStyle = color;
       ctx.font = '700 8.5px "JetBrains Mono", monospace';
       ctx.fillText(label, rx + 3, ry + 9.5);
@@ -362,11 +440,38 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       ctx.strokeRect(rx + rw - hs / 2, ry + rh - hs / 2, hs, hs);
     };
 
-    const shown = previewSide === 'back' && backImg ? backRegions : regions;
-    drawZone('torso', shown.torso, '#38bdf8', garment === 'shirt' ? 'TORSO' : 'CADERA');
-    drawZone('rightLimb', shown.rightLimb, '#fbbf24', garment === 'shirt' ? 'B.DER' : 'P.DER');
-    drawZone('leftLimb', shown.leftLimb, '#34d399', garment === 'shirt' ? 'B.IZQ' : 'P.IZQ');
-  }, [frontImg, backImg, clothesFrontImg, previewSide, regions, backRegions, garment, selectedZone]);
+    if (previewSide === 'right' && rightImg) {
+      drawZone('torso', rightSideTorsoRect, '#38bdf8', garment === 'shirt' ? 'LAT. DER' : 'CAD. DER');
+      if (garment === 'pants') {
+        drawZone('rightLimb', rightSideLimbRect, '#fbbf24', 'PIERNA D');
+      }
+    } else if (previewSide === 'left' && leftImg) {
+      drawZone('torso', leftSideTorsoRect, '#38bdf8', garment === 'shirt' ? 'LAT. IZQ' : 'CAD. IZQ');
+      if (garment === 'pants') {
+        drawZone('leftLimb', leftSideLimbRect, '#34d399', 'PIERNA I');
+      }
+    } else {
+      const shown = previewSide === 'back' && backImg ? backRegions : regions;
+      drawZone('torso', shown.torso, '#38bdf8', garment === 'shirt' ? 'TORSO' : 'CADERA');
+      drawZone('rightLimb', shown.rightLimb, '#fbbf24', garment === 'shirt' ? 'B.DER' : 'P.DER');
+      drawZone('leftLimb', shown.leftLimb, '#34d399', garment === 'shirt' ? 'B.IZQ' : 'P.IZQ');
+    }
+  }, [
+    frontImg,
+    backImg,
+    rightImg,
+    leftImg,
+    clothesFrontImg,
+    previewSide,
+    regions,
+    backRegions,
+    rightSideTorsoRect,
+    leftSideTorsoRect,
+    rightSideLimbRect,
+    leftSideLimbRect,
+    garment,
+    selectedZone,
+  ]);
 
   const handleSelectProvider = (id: AIProviderId) => {
     const meta = AI_PROVIDERS.find((p) => p.id === id) ?? AI_PROVIDERS[0];
@@ -466,11 +571,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         im.src = src;
       });
 
-    const [fImg, bImg, cfImg, cbImg, bodyImg] = await Promise.all([
+    const [fImg, bImg, rImg, lImg, cfImg, cbImg, crImg, clImg, bodyImg] = await Promise.all([
       loadImage(scan.frontDataUrl),
       loadImage(scan.backDataUrl),
+      loadImage(scan.rightDataUrl),
+      loadImage(scan.leftDataUrl),
       scan.clothesFrontDataUrl ? loadImage(scan.clothesFrontDataUrl) : Promise.resolve(null),
       scan.clothesBackDataUrl ? loadImage(scan.clothesBackDataUrl) : Promise.resolve(null),
+      scan.clothesRightDataUrl ? loadImage(scan.clothesRightDataUrl) : Promise.resolve(null),
+      scan.clothesLeftDataUrl ? loadImage(scan.clothesLeftDataUrl) : Promise.resolve(null),
       scan.bodyFrontDataUrl ? loadImage(scan.bodyFrontDataUrl) : Promise.resolve(null),
     ]);
 
@@ -484,8 +593,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     setBackImg(bImg);
     setBackDataUrl(scan.backDataUrl);
     setBackName(`${scan.fileName} (Espalda)`);
+    setRightImg(rImg);
+    setLeftImg(lImg);
     setClothesFrontImg(cfImg);
     setClothesBackImg(cbImg);
+    setClothesRightImg(crImg);
+    setClothesLeftImg(clImg);
 
     let frontRegs = regions;
     if (resetBoxes) {
@@ -507,6 +620,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       setPoseMode(detFront.detectedPose);
       setRegions(detFront.regions);
       setBackRegions(detBack.regions);
+      setRightSideTorsoRect(autoDetectSideRegion(rImg, detFront.regions.torso, 18));
+      setLeftSideTorsoRect(autoDetectSideRegion(lImg, detFront.regions.torso, 18));
+      setRightSideLimbRect(autoDetectSideRegion(rImg, detFront.regions.rightLimb, 18));
+      setLeftSideLimbRect(autoDetectSideRegion(lImg, detFront.regions.leftLimb, 18));
       frontRegs = detFront.regions;
     }
 
@@ -665,16 +782,20 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       setModelTextureLayers([]);
       setSlotOverrides({});
       setShadingMode3D('material_preview');
+      setRightImg(null);
+      setLeftImg(null);
       setClothesFrontImg(null);
       setClothesBackImg(null);
+      setClothesRightImg(null);
+      setClothesLeftImg(null);
 
       const { session, initialScan } = await load3DModelSession(file);
       modelSessionRef.current = session;
       const bp = await applyScannedResultToStudio(initialScan, true);
       onNotify(
         initialScan.hasAnyEmbeddedTexture
-          ? `Modelo 3D "${file.name}" cargado (${initialScan.materialSlots.length} materiales) · ${bp.summary}`
-          : `Modelo 3D "${file.name}" cargado (${initialScan.materialSlots.length} materiales) · Selecciona cada material y añade su textura abajo`
+          ? `Modelo 3D "${file.name}" cargado (${initialScan.materialSlots.length} materiales · 4 vistas) · ${bp.summary}`
+          : `Modelo 3D "${file.name}" cargado (${initialScan.materialSlots.length} materiales · 4 vistas) · Selecciona cada material y añade su textura abajo`
       );
     } catch (err: any) {
       setAiError(err?.message || 'Error al cargar el modelo 3D (.glb/.obj/.fbx)');
@@ -684,7 +805,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   };
 
   const handleUploadView = (
-    side: 'front' | 'back',
+    side: 'front' | 'back' | 'right' | 'left',
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
@@ -703,6 +824,8 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           setModelTextureLayers([]);
           setClothesFrontImg(null);
           setClothesBackImg(null);
+          setClothesRightImg(null);
+          setClothesLeftImg(null);
           setFrontImg(img);
           setFrontDataUrl(dataUrl);
           setFrontName(file.name);
@@ -726,7 +849,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           );
           setOutfitBlueprint(bp);
           onNotify(`Ropa identificada: ${bp.summary}`);
-        } else {
+        } else if (side === 'back') {
           setBackImg(img);
           setBackDataUrl(dataUrl);
           setBackName(file.name);
@@ -734,6 +857,20 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           const backDet = autoDetectCharacterRegions(img, poseMode, garment, bgTolerance, true);
           setBackRegions(backDet.regions);
           onNotify(`Vista Trasera "${file.name}" cargada y calibrada (arrastra cajas con clic der.)`);
+        } else if (side === 'right') {
+          setRightImg(img);
+          setClothesRightImg(null);
+          setPreviewSide('right');
+          setRightSideTorsoRect(autoDetectSideRegion(img, regions.torso, bgTolerance));
+          setRightSideLimbRect(autoDetectSideRegion(img, regions.rightLimb, bgTolerance));
+          onNotify(`Vista Lateral Derecha "${file.name}" cargada (se proyectará en DER)`);
+        } else {
+          setLeftImg(img);
+          setClothesLeftImg(null);
+          setPreviewSide('left');
+          setLeftSideTorsoRect(autoDetectSideRegion(img, regions.torso, bgTolerance));
+          setLeftSideLimbRect(autoDetectSideRegion(img, regions.leftLimb, bgTolerance));
+          onNotify(`Vista Lateral Izquierda "${file.name}" cargada (se proyectará en IZQ)`);
         }
       };
       img.src = dataUrl;
@@ -742,7 +879,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     e.target.value = '';
   };
 
-  // Hit-test preview canvas for resize handles & box interiors
+  // Hit-test preview canvas for resize handles & box interiors across all 4 views
   const hitTestPreview = (
     clientX: number,
     clientY: number
@@ -754,7 +891,16 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     hit: { zone: ZoneKey; mode: 'move' | 'resize' } | null;
   } | null => {
     const c = previewCanvasRef.current;
-    const activeImg = previewSide === 'back' && backImg ? backImg : frontImg;
+    const activeImg =
+      previewSide === 'back' && backImg
+        ? backImg
+        : previewSide === 'right' && rightImg
+        ? rightImg
+        : previewSide === 'left' && leftImg
+        ? leftImg
+        : previewSide === 'clothes' && clothesFrontImg
+        ? clothesFrontImg
+        : frontImg;
     if (!c || !activeImg) return null;
 
     const rect = c.getBoundingClientRect();
@@ -764,8 +910,25 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const nx = (px - ox) / dw;
     const ny = (py - oy) / dh;
 
-    const shown = previewSide === 'back' && backImg ? backRegions : regions;
-    const order: ZoneKey[] = ['rightLimb', 'leftLimb', 'torso'];
+    let shown: AnatomicalRegions = regions;
+    let order: ZoneKey[] = ['rightLimb', 'leftLimb', 'torso'];
+    if (previewSide === 'back' && backImg) {
+      shown = backRegions;
+    } else if (previewSide === 'right' && rightImg) {
+      shown = {
+        torso: rightSideTorsoRect,
+        rightLimb: rightSideLimbRect,
+        leftLimb: rightSideLimbRect,
+      };
+      order = garment === 'pants' ? ['rightLimb', 'torso'] : ['torso'];
+    } else if (previewSide === 'left' && leftImg) {
+      shown = {
+        torso: leftSideTorsoRect,
+        rightLimb: leftSideLimbRect,
+        leftLimb: leftSideLimbRect,
+      };
+      order = garment === 'pants' ? ['leftLimb', 'torso'] : ['torso'];
+    }
 
     // 1. Check bottom-right corner handles first (11px hit radius)
     for (const z of order) {
@@ -818,9 +981,27 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     if (!res?.hit) return;
 
     e.preventDefault();
-    const activeSide: 'front' | 'back' = previewSide === 'back' && backImg ? 'back' : 'front';
-    const currentSet = activeSide === 'back' ? backRegions : regions;
-    const orig = currentSet[res.hit.zone];
+    const activeSide: 'front' | 'back' | 'right' | 'left' =
+      previewSide === 'back' && backImg
+        ? 'back'
+        : previewSide === 'right' && rightImg
+        ? 'right'
+        : previewSide === 'left' && leftImg
+        ? 'left'
+        : 'front';
+
+    const orig =
+      activeSide === 'back'
+        ? backRegions[res.hit.zone]
+        : activeSide === 'right'
+        ? res.hit.zone === 'torso'
+          ? rightSideTorsoRect
+          : rightSideLimbRect
+        : activeSide === 'left'
+        ? res.hit.zone === 'torso'
+          ? leftSideTorsoRect
+          : leftSideLimbRect
+        : regions[res.hit.zone];
 
     setSelectedZone(res.hit.zone);
     dragBoxRef.current = {
@@ -882,6 +1063,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
     if (drag.side === 'back') {
       setBackRegions(applyUpdate);
+    } else if (drag.side === 'right') {
+      if (drag.zone === 'torso') setRightSideTorsoRect(updatedRect);
+      else setRightSideLimbRect(updatedRect);
+    } else if (drag.side === 'left') {
+      if (drag.zone === 'torso') setLeftSideTorsoRect(updatedRect);
+      else setLeftSideLimbRect(updatedRect);
     } else {
       setRegions(applyUpdate);
     }
@@ -1082,6 +1269,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         polish2D,
         clothesOnlyFront: clothesFrontImg,
         clothesOnlyBack: clothesBackImg,
+        rightSideImg: rightImg,
+        leftSideImg: leftImg,
+        clothesOnlyRight: clothesRightImg,
+        clothesOnlyLeft: clothesLeftImg,
+        rightSideTorsoRect: rightImg ? rightSideTorsoRect : null,
+        leftSideTorsoRect: leftImg ? leftSideTorsoRect : null,
+        rightSideLimbRect: rightImg ? rightSideLimbRect : null,
+        leftSideLimbRect: leftImg ? leftSideLimbRect : null,
+        useRealSideViews,
       }
     );
     onApplyAdaptedGarment(
@@ -1120,6 +1316,38 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         : autoDetectCharacterRegions(backImg, poseMode, 'pants', bgTolerance, true).regions
       : null;
 
+    const shirtRightSideTorso = rightImg
+      ? garment === 'shirt'
+        ? rightSideTorsoRect
+        : autoDetectSideRegion(rightImg, shirtRegions.torso, bgTolerance)
+      : null;
+    const shirtLeftSideTorso = leftImg
+      ? garment === 'shirt'
+        ? leftSideTorsoRect
+        : autoDetectSideRegion(leftImg, shirtRegions.torso, bgTolerance)
+      : null;
+
+    const pantsRightSideTorso = rightImg
+      ? garment === 'pants'
+        ? rightSideTorsoRect
+        : autoDetectSideRegion(rightImg, pantsRegions.torso, bgTolerance)
+      : null;
+    const pantsLeftSideTorso = leftImg
+      ? garment === 'pants'
+        ? leftSideTorsoRect
+        : autoDetectSideRegion(leftImg, pantsRegions.torso, bgTolerance)
+      : null;
+    const pantsRightSideLimb = rightImg
+      ? garment === 'pants'
+        ? rightSideLimbRect
+        : autoDetectSideRegion(rightImg, pantsRegions.rightLimb, bgTolerance)
+      : null;
+    const pantsLeftSideLimb = leftImg
+      ? garment === 'pants'
+        ? leftSideLimbRect
+        : autoDetectSideRegion(leftImg, pantsRegions.leftLimb, bgTolerance)
+      : null;
+
     const shirtAdapted = adaptDualView3DToRobloxUV(
       frontImg,
       backImg,
@@ -1141,6 +1369,13 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         polish2D,
         clothesOnlyFront: clothesFrontImg,
         clothesOnlyBack: clothesBackImg,
+        rightSideImg: rightImg,
+        leftSideImg: leftImg,
+        clothesOnlyRight: clothesRightImg,
+        clothesOnlyLeft: clothesLeftImg,
+        rightSideTorsoRect: shirtRightSideTorso,
+        leftSideTorsoRect: shirtLeftSideTorso,
+        useRealSideViews,
       }
     );
 
@@ -1165,6 +1400,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         polish2D,
         clothesOnlyFront: clothesFrontImg,
         clothesOnlyBack: clothesBackImg,
+        rightSideImg: rightImg,
+        leftSideImg: leftImg,
+        clothesOnlyRight: clothesRightImg,
+        clothesOnlyLeft: clothesLeftImg,
+        rightSideTorsoRect: pantsRightSideTorso,
+        leftSideTorsoRect: pantsLeftSideTorso,
+        rightSideLimbRect: pantsRightSideLimb,
+        leftSideLimbRect: pantsLeftSideLimb,
+        useRealSideViews,
       }
     );
 
@@ -1288,6 +1532,20 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         accept="image/png,image/jpeg,image/webp"
         style={{ display: 'none' }}
         onChange={(e) => handleUploadView('back', e)}
+      />
+      <input
+        ref={rightSideInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: 'none' }}
+        onChange={(e) => handleUploadView('right', e)}
+      />
+      <input
+        ref={leftSideInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: 'none' }}
+        onChange={(e) => handleUploadView('left', e)}
       />
 
       {/* ================= ALWAYS-VISIBLE AI PROVIDER PICKER BAR ================= */}
@@ -1918,7 +2176,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             </button>
           )}
 
-          {/* Dual Image Upload Buttons (Front + Back PNG/JPG) */}
+          {/* 4-View Image Upload Buttons (Front + Back + Side Right + Side Left PNG/JPG) */}
           <div className="pill-grid-2">
             <button
               className={`btn ${frontImg && !scanned3DInfo ? 'btn-amber' : 'btn-ghost'}`}
@@ -1936,16 +2194,35 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
               <ImagePlus size={12} />
               <span>{backImg ? 'Espalda ✓' : 'Imagen Espalda'}</span>
             </button>
+            <button
+              className={`btn ${rightImg && !scanned3DInfo ? 'btn-amber' : 'btn-ghost'}`}
+              style={{ padding: '5px 7px', fontSize: 11 }}
+              onClick={() => rightSideInputRef.current?.click()}
+              title="Subir vista lateral derecha del personaje (se proyectará en la cara DER y costado derecho)"
+            >
+              <ImagePlus size={12} />
+              <span>{rightImg ? 'Lat. Der ✓' : 'Lateral Der'}</span>
+            </button>
+            <button
+              className={`btn ${leftImg && !scanned3DInfo ? 'btn-amber' : 'btn-ghost'}`}
+              style={{ padding: '5px 7px', fontSize: 11 }}
+              onClick={() => leftSideInputRef.current?.click()}
+              title="Subir vista lateral izquierda del personaje (se proyectará en la cara IZQ y costado izquierdo)"
+            >
+              <ImagePlus size={12} />
+              <span>{leftImg ? 'Lat. Izq ✓' : 'Lateral Izq'}</span>
+            </button>
           </div>
 
           {frontImg && (
             <>
-              {/* Toggle Preview between Front, Back, and Pure Clothing-Only Pass */}
-              {(backImg || clothesFrontImg) && (
+              {/* Toggle Preview between Front, Back, Side Right, Side Left, and Pure Clothing-Only Pass */}
+              {(backImg || rightImg || leftImg || clothesFrontImg) && (
                 <div className="segmented-sm">
                   <button
                     className={previewSide === 'front' ? 'active' : ''}
                     onClick={() => setPreviewSide('front')}
+                    title="Vista frontal (FRENTE)"
                   >
                     Frente
                   </button>
@@ -1953,8 +2230,27 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                     <button
                       className={previewSide === 'back' ? 'active' : ''}
                       onClick={() => setPreviewSide('back')}
+                      title="Vista trasera (ESPALDA)"
                     >
                       Espalda
+                    </button>
+                  )}
+                  {rightImg && (
+                    <button
+                      className={previewSide === 'right' ? 'active' : ''}
+                      onClick={() => setPreviewSide('right')}
+                      title="Vista lateral derecha (se proyecta en DER)"
+                    >
+                      Der
+                    </button>
+                  )}
+                  {leftImg && (
+                    <button
+                      className={previewSide === 'left' ? 'active' : ''}
+                      onClick={() => setPreviewSide('left')}
+                      title="Vista lateral izquierda (se proyecta en IZQ)"
+                    >
+                      Izq
                     </button>
                   )}
                   {clothesFrontImg && (
@@ -1963,7 +2259,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                       onClick={() => setPreviewSide('clothes')}
                       title="Ver únicamente las mallas marcadas como Ropa (sin cuerpo/piel)"
                     >
-                      Solo Ropa
+                      Ropa
                     </button>
                   )}
                 </div>
@@ -2370,8 +2666,18 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                   checked={blockyR6Fit}
                   onChange={(e) => setBlockyR6Fit(e.target.checked)}
                 />
-                <span>Ajuste Cúbico R6 (llenar 100% del bloque sin bordes vacíos)</span>
+                <span>Ajuste proporcional R6 (llenar ancho sin deformar silueta)</span>
               </label>
+              {(rightImg || leftImg) && (
+                <label className="ai-check-row">
+                  <input
+                    type="checkbox"
+                    checked={useRealSideViews}
+                    onChange={(e) => setUseRealSideViews(e.target.checked)}
+                  />
+                  <span>Proyectar laterales reales (Lat. Der / Lat. Izq en DER e IZQ)</span>
+                </label>
+              )}
               <label className="ai-check-row">
                 <input
                   type="checkbox"

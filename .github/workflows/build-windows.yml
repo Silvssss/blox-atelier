@@ -40,20 +40,22 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.8.1
-          name: BloxAtelier Studio v1.8.1 — Material Preview Real estilo Blender (Fix GLB en Blanco y Negro) (.exe)
+          tag_name: v1.8.2
+          name: BloxAtelier Studio v1.8.2 — 4 Vistas Laterales Reales (Frente/Espalda/Der/Izq) + Ajuste R6 sin Deformación (.exe)
           body: |
-            ## BloxAtelier Studio v1.8.1 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.8.2 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo (incluye el servidor MCP en `resources/mcp/blox-atelier-mcp.cjs`).
 
-            ### Correcciones críticas de v1.8.1 (Fix GLB en blanco y negro / oscuro)
-            - **Entorno HDRI `Material Preview` estilo Blender automático (`RoomEnvironment`)**: ahora los modelos `.GLB` / `.GLTF` de Sketchfab y Blender se muestran inmediatamente a todo color igual que al pulsar `Z → Material Preview` en Blender (sin tener que activar nada extra).
-            - **Conservación real de `metalnessMap`, `emissiveMap`, `vertexColors` y `KHR_materials_unlit`**: corregido el bug de glTF 2.0 donde los modelos con mapa metálico/rugosidad o materiales *Unlit* perdían su color real y se veían oscuros o en blanco y negro.
-            - **Respeto de *Backface Culling* (contornos estilo anime/Solidify)**: se dejó de forzar `DoubleSide` sobre todos los materiales de `.GLB`, evitando que las mallas de contorno invertido cubrieran de negro el rostro y torso del personaje (y con opción manual `2 Caras` por material en el Shader).
-            - **Selector de sombreado 3D estilo Blender (`Material Preview` | `Color Puro` | `Sólido`)**: cambia al instante entre vista PBR realista, **Color Puro (Sin Sombras)** para proyectar texturas R6 sin sombras oscuras, y **Sólido** estilo arcilla de Blender.
+            ### Novedades y correcciones de v1.8.2
+            - **Vistas Laterales Reales (`Lat. Der` y `Lat. Izq`)**:
+              - Al subir un modelo 3D (`.GLB`, `.GLTF`, `.OBJ`, `.FBX`), ahora puedes inspeccionar y ajustar sus **4 vistas** (**Frente**, **Espalda**, **Lat. Der**, **Lat. Izq** y **Solo Ropa**) con cajas interactivas editables con clic derecho/izquierdo.
+              - También puedes subir manualmente tus propias capturas de **Lat. Der** y **Lat. Izq** (igual que desde Blender).
+              - Al convertir a 2D Roblox, **Lat. Der** se proyecta directamente en `DER` (y en el costado exterior de la pierna derecha) y **Lat. Izq** en `IZQ` (y pierna izquierda), logrando costados reales y precisos sin estiramientos horizontales artificiales.
+            - **Arreglo definitivo de «Ajuste Cúbico R6» (0% deformación de silueta)**:
+              - Se reemplazó el estiramiento fila-por-fila (que deformaba escotes, moños, puntas en V y cinturas) por un **ajuste horizontal proporcional uniforme** que llena el ancho del bloque R6 manteniendo intacta la forma original de la prenda.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe
