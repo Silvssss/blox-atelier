@@ -2081,6 +2081,78 @@ input[type='range'] {
   line-height: 1.4;
 }
 
+/* Paint.NET Contextual Selection Action Bar */
+.selection-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.14) 0%, #151a24 100%);
+  border-bottom: 1px solid rgba(14, 165, 233, 0.35);
+  z-index: 4;
+}
+
+.sel-bar-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #7dd3fc;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.18);
+  border: 1px solid rgba(14, 165, 233, 0.38);
+}
+
+.sel-bar-hint {
+  font-size: 11px;
+  color: #fcd34d;
+  margin-right: auto;
+}
+
+.sel-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: all 0.12s;
+}
+
+.sel-bar-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.sel-bar-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent-bright);
+  color: #0b1120;
+}
+
+.sel-bar-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.cursor-select-rect,
+.cursor-select-lasso,
+.cursor-magic-wand,
+.cursor-clone,
+.cursor-blur-brush {
+  cursor: crosshair;
+}
+
+.cursor-move-selection {
+  cursor: move;
+}
+
 @media (max-width: 1180px) {
   .studio-body {
     grid-template-columns: 50px 235px 1fr 295px;

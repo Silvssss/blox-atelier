@@ -40,22 +40,25 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.8.2
-          name: BloxAtelier Studio v1.8.2 — 4 Vistas Laterales Reales (Frente/Espalda/Der/Izq) + Ajuste R6 sin Deformación (.exe)
+          tag_name: v1.9.0
+          name: BloxAtelier Studio v1.9.0 — Copia Minuciosa de Textura Corporal 3D + Arrugas + Herramientas Paint.NET (.exe)
           body: |
-            ## BloxAtelier Studio v1.8.2 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.9.0 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
             - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo (incluye el servidor MCP en `resources/mcp/blox-atelier-mcp.cjs`).
 
-            ### Novedades y correcciones de v1.8.2
-            - **Vistas Laterales Reales (`Lat. Der` y `Lat. Izq`)**:
-              - Al subir un modelo 3D (`.GLB`, `.GLTF`, `.OBJ`, `.FBX`), ahora puedes inspeccionar y ajustar sus **4 vistas** (**Frente**, **Espalda**, **Lat. Der**, **Lat. Izq** y **Solo Ropa**) con cajas interactivas editables con clic derecho/izquierdo.
-              - También puedes subir manualmente tus propias capturas de **Lat. Der** y **Lat. Izq** (igual que desde Blender).
-              - Al convertir a 2D Roblox, **Lat. Der** se proyecta directamente en `DER` (y en el costado exterior de la pierna derecha) y **Lat. Izq** en `IZQ` (y pierna izquierda), logrando costados reales y precisos sin estiramientos horizontales artificiales.
-            - **Arreglo definitivo de «Ajuste Cúbico R6» (0% deformación de silueta)**:
-              - Se reemplazó el estiramiento fila-por-fila (que deformaba escotes, moños, puntas en V y cinturas) por un **ajuste horizontal proporcional uniforme** que llena el ancho del bloque R6 manteniendo intacta la forma original de la prenda.
+            ### Novedades principales de v1.9.0
+            - **Copia Minuciosa de la Textura Real del Cuerpo 3D (Color, Pelaje, Sombreado y Arrugas)**:
+              - Captura automática en 4 vistas (`Frente`, `Espalda`, `Lat. Der`, `Lat. Izq`) del cuerpo del modelo 3D y proyección minuciosa en su **propia capa editable** (`Cuerpo 3D · Textura y Arrugas`) debajo de la ropa, con relleno inteligente de bordes sin huecos ni contornos negros.
+              - Selector **Textura del Cuerpo 3D**: **Cuerpo 3D Completo** (copia color, manchas/pelaje, sombras y arrugas), **Solo Arrugas/Sombras** (conserva sombras y pliegues reales sobre piel transparente para cualquier tono de avatar Roblox), o **Sin Cuerpo**.
+              - Control **Detalle de Arrugas y Sombreado** (`0–100%`) para realzar micro-detalles, pliegues y relieve normal del modelo 3D.
+            - **Suite de Edición 2D estilo Paint.NET**:
+              - **Selección Rectangular (`M`)**, **Lazo Libre (`Q`)** y **Varita Mágica (`W`)** con tolerancia ajustable.
+              - **Mover / Escalar / Rotar Selección (`V`)**: haz clic dentro de cualquier selección para levantar y mover píxeles libremente entre zonas (con 4 esquinas para escalar, perilla naranja para rotar, flechas del teclado para mover píxel a píxel y barra rápida de **Copiar `Ctrl+C` / Cortar `Ctrl+X` / Pegar `Ctrl+V` / Voltear H·V / Rotar 90° / Borrar `Supr`**).
+              - **Tampón de Clonar (`S`)** (`Alt + Clic` fija el origen para clonar texturas y arrugas sin cortes) y **Pincel Suavizar / Difuminar (`U`)**.
+              - **Ajustes y Filtros estilo Paint.NET** (en la pestaña **FX**): **Brillo / Contraste**, **Desenfoque Gaussiano**, **Enfocar / Realzar Arrugas**, **Auto-Niveles** y **Suavizar Bordes** — aplicables a toda la capa o **solo a la zona seleccionada**.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe

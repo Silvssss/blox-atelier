@@ -1824,6 +1824,454 @@ export function adaptDualView3DToRobloxUV(
   };
 }
 
+export type BodyTextureTransferMode = 'off' | 'full' | 'shading_only';
+
+/**
+ * Seamlessly fills any outer transparent gaps around a curvy 3D body silhouette inside a square R6 UV face,
+ * keeping 100% of real interior body texture (color, fur markings, shading, wrinkles) untouched and
+ * extending clean interior edge colors (inset 2px to skip dark cartoon outlines!) smoothly to the borders.
+ */
+function fillSeamlessBodyFace(
+  srcCanvas: HTMLCanvasElement,
+  fallbackHex: string
+): HTMLCanvasElement {
+  const W = srcCanvas.width;
+  const H = srcCanvas.height;
+  const out = document.createElement('canvas');
+  out.width = W;
+  out.height = H;
+  const ctx = out.getContext('2d')!;
+  const srcData = srcCanvas.getContext('2d')!.getImageData(0, 0, W, H).data;
+  const outImg = ctx.createImageData(W, H);
+  const dst = outImg.data;
+  const fb = hexToRgb(fallbackHex);
+
+  const rowHasPixels = new Uint8Array(H);
+  const rowLeft = new Int32Array(H);
+  const rowRight = new Int32Array(H);
+
+  // Pass 1: Copy real body pixels & extend horizontally from a clean 2px-inset interior sample per row
+  for (let y = 0; y < H; y++) {
+    let minX = -1;
+    let maxX = -1;
+    for (let x = 0; x < W; x++) {
+      if (srcData[(y * W + x) * 4 + 3] > 140) {
+        if (minX === -1) minX = x;
+        maxX = x;
+      }
+    }
+    if (minX === -1 || maxX - minX < 3) continue;
+    rowHasPixels[y] = 1;
+    rowLeft[y] = minX;
+    rowRight[y] = maxX;
+
+    // Sample clean interior color 2..5px inward from left & right edges (avoids dark 1px silhouette outlines!)
+    const sampleInset = (edgeX: number, dir: 1 | -1): [number, number, number] => {
+      let r = 0,
+        g = 0,
+        b = 0,
+        cnt = 0;
+      for (let k = 2; k <= 6; k++) {
+        const sx = Math.max(minX, Math.min(maxX, edgeX + dir * k));
+        const si = (y * W + sx) * 4;
+        if (srcData[si + 3] > 160) {
+          // Skip pitch-black outline pixels if brighter interior pixels exist
+          const lum = srcData[si] + srcData[si + 1] + srcData[si + 2];
+          if (lum < 42 && cnt > 0) continue;
+          r += srcData[si];
+          g += srcData[si + 1];
+          b += srcData[si + 2];
+          cnt++;
+        }
+      }
+      if (cnt === 0) return [fb.r, fb.g, fb.b];
+      return [r / cnt, g / cnt, b / cnt];
+    };
+
+    const leftEdgeCol = sampleInset(minX, 1);
+    const rightEdgeCol = sampleInset(maxX, -1);
+
+    for (let x = 0; x < W; x++) {
+      const di = (y * W + x) * 4;
+      const a = srcData[di + 3];
+      if (x >= minX + 1 && x <= maxX - 1 && a > 180) {
+        dst[di] = srcData[di];
+        dst[di + 1] = srcData[di + 1];
+        dst[di + 2] = srcData[di + 2];
+        dst[di + 3] = 255;
+      } else if (x <= minX + 1) {
+        const t = Math.min(1, (minX + 1 - x) / Math.max(8, W * 0.25));
+        // Gentle blend toward clean edge color (and subtly toward fallback at far corners)
+        const mix = t * 0.18;
+        dst[di] = Math.round(leftEdgeCol[0] * (1 - mix) + fb.r * mix);
+        dst[di + 1] = Math.round(leftEdgeCol[1] * (1 - mix) + fb.g * mix);
+        dst[di + 2] = Math.round(leftEdgeCol[2] * (1 - mix) + fb.b * mix);
+        dst[di + 3] = 255;
+      } else if (x >= maxX - 1) {
+        const t = Math.min(1, (x - (maxX - 1)) / Math.max(8, W * 0.25));
+        const mix = t * 0.18;
+        dst[di] = Math.round(rightEdgeCol[0] * (1 - mix) + fb.r * mix);
+        dst[di + 1] = Math.round(rightEdgeCol[1] * (1 - mix) + fb.g * mix);
+        dst[di + 2] = Math.round(rightEdgeCol[2] * (1 - mix) + fb.b * mix);
+        dst[di + 3] = 255;
+      } else {
+        // Interior hole (e.g., tiny gap): interpolate from nearest left/right valid pixels
+        dst[di] = Math.round((leftEdgeCol[0] + rightEdgeCol[0]) * 0.5);
+        dst[di + 1] = Math.round((leftEdgeCol[1] + rightEdgeCol[1]) * 0.5);
+        dst[di + 2] = Math.round((leftEdgeCol[2] + rightEdgeCol[2]) * 0.5);
+        dst[di + 3] = 255;
+      }
+    }
+  }
+
+  // Pass 2: Fill any empty top/bottom rows vertically from the nearest valid body row
+  for (let y = 0; y < H; y++) {
+    if (rowHasPixels[y]) continue;
+    let srcY = -1;
+    for (let d = 1; d < H; d++) {
+      if (y - d >= 0 && rowHasPixels[y - d]) {
+        srcY = y - d;
+        break;
+      }
+      if (y + d < H && rowHasPixels[y + d]) {
+        srcY = y + d;
+        break;
+      }
+    }
+    for (let x = 0; x < W; x++) {
+      const di = (y * W + x) * 4;
+      if (srcY >= 0) {
+        const si = (srcY * W + x) * 4;
+        dst[di] = dst[si];
+        dst[di + 1] = dst[si + 1];
+        dst[di + 2] = dst[si + 2];
+        dst[di + 3] = 255;
+      } else {
+        dst[di] = fb.r;
+        dst[di + 1] = fb.g;
+        dst[di + 2] = fb.b;
+        dst[di + 3] = 255;
+      }
+    }
+  }
+
+  ctx.putImageData(outImg, 0, 0);
+  return out;
+}
+
+/**
+ * Meticulously projects the 3D character's REAL Body Texture (skin/fur color, markings, natural shading,
+ * folds & wrinkles) from all 4 orthographic views onto ALL 18 faces of the 585x559 Roblox UV template!
+ * - mode 'full': Complete opaque 3D body layer placed cleanly underneath the clothing layer.
+ * - mode 'shading_only': Extracts ONLY shadows/highlights & wrinkles onto a transparent overlay so any Roblox skin tone shows through.
+ */
+export function project3DBodyTextureToRobloxUV(
+  bodyFrontImg: HTMLImageElement,
+  bodyBackImg: HTMLImageElement | null,
+  garment: GarmentType,
+  pose: CharacterPoseMode,
+  regions: AnatomicalRegions,
+  options: {
+    bodyColor: string;
+    bodyMode: 'full' | 'shading_only';
+    detailStrength?: number; // 0..1 wrinkle & shading preservation boost (default 0.55)
+    backRegions?: AnatomicalRegions | null;
+    bodyRightImg?: HTMLImageElement | null;
+    bodyLeftImg?: HTMLImageElement | null;
+    rightSideTorsoRect?: NormRect | null;
+    leftSideTorsoRect?: NormRect | null;
+    rightSideLimbRect?: NormRect | null;
+    leftSideLimbRect?: NormRect | null;
+    removeBg?: boolean;
+    bgTolerance?: number;
+    blockyR6Fit?: boolean;
+  }
+): HTMLCanvasElement {
+  const removeBg = options.removeBg ?? false;
+  const bgTol = options.bgTolerance ?? 22;
+  const detailBoost = options.detailStrength ?? 0.55;
+  const useBlocky = options.blockyR6Fit ?? true;
+
+  const frontClean = prepareCleanedSource(bodyFrontImg, removeBg, bgTol);
+  const backClean = bodyBackImg ? prepareCleanedSource(bodyBackImg, removeBg, bgTol) : null;
+  const rightClean = options.bodyRightImg
+    ? prepareCleanedSource(options.bodyRightImg, removeBg, bgTol)
+    : null;
+  const leftClean = options.bodyLeftImg
+    ? prepareCleanedSource(options.bodyLeftImg, removeBg, bgTol)
+    : null;
+
+  const out = createBlankCanvas();
+  const ctx = out.getContext('2d')!;
+
+  const extractBodyFace = (
+    src: HTMLCanvasElement,
+    norm: NormRect,
+    destW: number,
+    destH: number,
+    opts?: { rotateDeg?: number; flipX?: boolean }
+  ): HTMLCanvasElement => {
+    const tmp = document.createElement('canvas');
+    tmp.width = destW;
+    tmp.height = destH;
+    const tctx = tmp.getContext('2d')!;
+
+    const sx = Math.max(0, norm.x * src.width);
+    const sy = Math.max(0, norm.y * src.height);
+    const sw = Math.max(2, Math.min(src.width - sx, norm.w * src.width));
+    const sh = Math.max(2, Math.min(src.height - sy, norm.h * src.height));
+
+    tctx.save();
+    tctx.translate(destW / 2, destH / 2);
+    if (opts?.flipX) tctx.scale(-1, 1);
+    const deg = opts?.rotateDeg ?? 0;
+    if (deg !== 0) {
+      tctx.rotate((deg * Math.PI) / 180);
+      if (Math.abs(deg) === 90) {
+        tctx.drawImage(src, sx, sy, sw, sh, -destH / 2, -destW / 2, destH, destW);
+      } else {
+        tctx.drawImage(src, sx, sy, sw, sh, -destW / 2, -destH / 2, destW, destH);
+      }
+    } else {
+      tctx.drawImage(src, sx, sy, sw, sh, -destW / 2, -destH / 2, destW, destH);
+    }
+    tctx.restore();
+
+    // Uniform proportional fit (zero warping) + wrinkle crispness
+    const fitted = unwrapToBlockyR6(tmp, {
+      trimVertical: false,
+      blockyStrength: useBlocky ? 0.85 : 0,
+      skinCutout: false,
+      bodyColor: options.bodyColor,
+      polish2D: false,
+    });
+
+    // Seamlessly fill outer transparent margins so the R6 body cube is 100% covered edge-to-edge!
+    return fillSeamlessBodyFace(fitted, options.bodyColor);
+  };
+
+  const flipX = (src: HTMLCanvasElement): HTMLCanvasElement => {
+    const c = document.createElement('canvas');
+    c.width = src.width;
+    c.height = src.height;
+    const cctx = c.getContext('2d')!;
+    cctx.translate(c.width, 0);
+    cctx.scale(-1, 1);
+    cctx.drawImage(src, 0, 0);
+    return c;
+  };
+
+  const blit = (crop: HTMLCanvasElement, faceId: string, yStartOffset = 0) => {
+    const f = UV_FACE_MAP[faceId];
+    if (!f) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(f.x, f.y + yStartOffset, f.w, f.h - yStartOffset);
+    ctx.clip();
+    ctx.drawImage(
+      crop,
+      0,
+      0,
+      crop.width,
+      crop.height,
+      f.x,
+      f.y + yStartOffset,
+      f.w,
+      f.h - yStartOffset
+    );
+    ctx.restore();
+  };
+
+  const torsoYOff = garment === 'pants' ? 90 : 0;
+  const torsoH = 128 - torsoYOff;
+
+  // 1. Torso 4-View Body Texture
+  const frontTorso = extractBodyFace(frontClean, regions.torso, 128, torsoH);
+  blit(frontTorso, 'torso_front', torsoYOff);
+
+  const backTorsoRect: NormRect = options.backRegions?.torso ?? {
+    x: Math.max(0, 1 - regions.torso.x - regions.torso.w),
+    y: regions.torso.y,
+    w: regions.torso.w,
+    h: regions.torso.h,
+  };
+  const backTorso = backClean
+    ? extractBodyFace(backClean, backTorsoRect, 128, torsoH)
+    : flipX(frontTorso);
+  blit(backTorso, 'torso_back', torsoYOff);
+
+  if (rightClean && options.bodyRightImg) {
+    const rRect =
+      options.rightSideTorsoRect ||
+      autoDetectSideRegion(options.bodyRightImg, regions.torso, bgTol);
+    blit(extractBodyFace(rightClean, rRect, 64, torsoH), 'torso_r', torsoYOff);
+  } else {
+    blit(
+      buildSeamlessSideCanvas(frontTorso, backTorso, 'left', 'right', 64, torsoH),
+      'torso_r',
+      torsoYOff
+    );
+  }
+
+  if (leftClean && options.bodyLeftImg) {
+    const lRect =
+      options.leftSideTorsoRect ||
+      autoDetectSideRegion(options.bodyLeftImg, regions.torso, bgTol);
+    blit(extractBodyFace(leftClean, lRect, 64, torsoH), 'torso_l', torsoYOff);
+  } else {
+    blit(
+      buildSeamlessSideCanvas(frontTorso, backTorso, 'right', 'left', 64, torsoH),
+      'torso_l',
+      torsoYOff
+    );
+  }
+
+  // Clean body caps on Torso UP/DOWN
+  if (garment === 'shirt') {
+    const tu = buildSeamlessCapCanvas(frontTorso, backTorso, 'top', 128, 64);
+    blit(fillSeamlessBodyFace(tu, options.bodyColor), 'torso_up', 0);
+  }
+  const td = buildSeamlessCapCanvas(frontTorso, backTorso, 'bottom', 128, 64);
+  blit(fillSeamlessBodyFace(td, options.bodyColor), 'torso_down', 0);
+
+  // 2. Limbs (Arms for Shirt / Legs for Pants)
+  const isTPoseShirt = garment === 'shirt' && pose === 't-pose';
+  const rFront = extractBodyFace(frontClean, regions.rightLimb, 64, 128, {
+    rotateDeg: isTPoseShirt ? -90 : 0,
+  });
+  const lFront = extractBodyFace(frontClean, regions.leftLimb, 64, 128, {
+    rotateDeg: isTPoseShirt ? 90 : 0,
+  });
+
+  const backRLimbRect: NormRect = options.backRegions?.rightLimb ?? {
+    x: Math.max(0, 1 - regions.rightLimb.x - regions.rightLimb.w),
+    y: regions.rightLimb.y,
+    w: regions.rightLimb.w,
+    h: regions.rightLimb.h,
+  };
+  const backLLimbRect: NormRect = options.backRegions?.leftLimb ?? {
+    x: Math.max(0, 1 - regions.leftLimb.x - regions.leftLimb.w),
+    y: regions.leftLimb.y,
+    w: regions.leftLimb.w,
+    h: regions.leftLimb.h,
+  };
+  const rBack = backClean
+    ? extractBodyFace(backClean, backRLimbRect, 64, 128, {
+        rotateDeg: isTPoseShirt ? 90 : 0,
+      })
+    : flipX(rFront);
+  const lBack = backClean
+    ? extractBodyFace(backClean, backLLimbRect, 64, 128, {
+        rotateDeg: isTPoseShirt ? -90 : 0,
+      })
+    : flipX(lFront);
+
+  blit(rFront, 'right_front');
+  blit(rBack, 'right_back');
+  if (garment === 'pants' && rightClean && options.bodyRightImg) {
+    const rLegRect =
+      options.rightSideLimbRect ||
+      autoDetectSideRegion(options.bodyRightImg, regions.rightLimb, bgTol);
+    blit(extractBodyFace(rightClean, rLegRect, 64, 128), 'right_r');
+  } else {
+    blit(buildSeamlessSideCanvas(rFront, rBack, 'left', 'right', 64, 128), 'right_r');
+  }
+  blit(buildSeamlessSideCanvas(rFront, rBack, 'right', 'left', 64, 128), 'right_l');
+  blit(fillSeamlessBodyFace(buildSeamlessCapCanvas(rFront, rBack, 'top', 64, 64), options.bodyColor), 'right_up');
+  blit(fillSeamlessBodyFace(buildSeamlessCapCanvas(rFront, rBack, 'bottom', 64, 64), options.bodyColor), 'right_down');
+
+  blit(lFront, 'left_front');
+  blit(lBack, 'left_back');
+  if (garment === 'pants' && leftClean && options.bodyLeftImg) {
+    const lLegRect =
+      options.leftSideLimbRect ||
+      autoDetectSideRegion(options.bodyLeftImg, regions.leftLimb, bgTol);
+    blit(extractBodyFace(leftClean, lLegRect, 64, 128), 'left_l');
+  } else {
+    blit(buildSeamlessSideCanvas(lFront, lBack, 'right', 'left', 64, 128), 'left_l');
+  }
+  blit(buildSeamlessSideCanvas(lFront, lBack, 'left', 'right', 64, 128), 'left_r');
+  blit(fillSeamlessBodyFace(buildSeamlessCapCanvas(lFront, lBack, 'top', 64, 64), options.bodyColor), 'left_up');
+  blit(fillSeamlessBodyFace(buildSeamlessCapCanvas(lFront, lBack, 'bottom', 64, 64), options.bodyColor), 'left_down');
+
+  // 3. Luminance Wrinkle & Shading Micro-Detail Preservation Pass + Optional Shading-Only Extraction
+  const finalCanvas = createBlankCanvas();
+  const fctx = finalCanvas.getContext('2d')!;
+  for (const f of UV_FACES) {
+    fctx.drawImage(out, f.x, f.y, f.w, f.h, f.x, f.y, f.w, f.h);
+  }
+
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const img = fctx.getImageData(0, 0, w, h);
+  const src = new Uint8ClampedArray(img.data);
+  const dst = img.data;
+
+  // Luminance-preserving unsharp detail boost so wrinkles, creases, fur tufts & subtle shading stay razor sharp!
+  if (detailBoost > 0.02) {
+    const amt = Math.min(0.85, detailBoost * 0.72);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        if (src[i + 3] < 120) continue;
+        const lumC = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+        const lumN =
+          (0.299 * src[((y - 1) * w + x) * 4] +
+            0.587 * src[((y - 1) * w + x) * 4 + 1] +
+            0.114 * src[((y - 1) * w + x) * 4 + 2] +
+            0.299 * src[((y + 1) * w + x) * 4] +
+            0.587 * src[((y + 1) * w + x) * 4 + 1] +
+            0.114 * src[((y + 1) * w + x) * 4 + 2] +
+            0.299 * src[(y * w + x - 1) * 4] +
+            0.587 * src[(y * w + x - 1) * 4 + 1] +
+            0.114 * src[(y * w + x - 1) * 4 + 2] +
+            0.299 * src[(y * w + x + 1) * 4] +
+            0.587 * src[(y * w + x + 1) * 4 + 1] +
+            0.114 * src[(y * w + x + 1) * 4 + 2]) *
+          0.25;
+        const delta = (lumC - lumN) * amt;
+        dst[i] = Math.max(0, Math.min(255, Math.round(src[i] + delta)));
+        dst[i + 1] = Math.max(0, Math.min(255, Math.round(src[i + 1] + delta)));
+        dst[i + 2] = Math.max(0, Math.min(255, Math.round(src[i + 2] + delta)));
+      }
+    }
+  }
+
+  // If 'shading_only', convert into a transparent shadow/highlight + wrinkle overlay (base skin color removed!)
+  if (options.bodyMode === 'shading_only') {
+    const baseRgb = hexToRgb(options.bodyColor);
+    const baseLum = Math.max(24, 0.299 * baseRgb.r + 0.587 * baseRgb.g + 0.114 * baseRgb.b);
+    for (let i = 0; i < dst.length; i += 4) {
+      if (dst[i + 3] < 80) {
+        dst[i + 3] = 0;
+        continue;
+      }
+      const lum = 0.299 * dst[i] + 0.587 * dst[i + 1] + 0.114 * dst[i + 2];
+      const diff = lum - baseLum;
+      if (Math.abs(diff) < 6) {
+        dst[i + 3] = 0;
+      } else if (diff < 0) {
+        // Dark shadow / wrinkle crease in warm neutral dark tone
+        const alpha = Math.min(185, Math.round(Math.abs(diff) * 2.15));
+        dst[i] = 28;
+        dst[i + 1] = 20;
+        dst[i + 2] = 18;
+        dst[i + 3] = alpha;
+      } else {
+        // Soft body highlight
+        const alpha = Math.min(115, Math.round(diff * 1.45));
+        dst[i] = 255;
+        dst[i + 1] = 246;
+        dst[i + 2] = 238;
+        dst[i + 3] = alpha;
+      }
+    }
+  }
+
+  fctx.putImageData(img, 0, 0);
+  return finalCanvas;
+}
+
 /**
  * Slices an AI-redrawn Flat Orthographic Roblox R6 Blocky Outfit sheet (T-block silhouette:
  * center square Torso, left/right blocky Arms, bottom two blocky Legs) with pixel-perfect alignment

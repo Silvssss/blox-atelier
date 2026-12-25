@@ -36,6 +36,7 @@ import {
   askClothingAI,
   autoDetectCharacterRegions,
   autoDetectSideRegion,
+  BodyTextureTransferMode,
   CharacterPoseMode,
   DEFAULT_AI_CONFIG,
   fetchAvailableGeminiModels,
@@ -44,6 +45,7 @@ import {
   migrateSavedAIConfig,
   mirrorRegionsForBackView,
   NormRect,
+  project3DBodyTextureToRobloxUV,
   projectOrthographicR6SheetToUV,
   sampleCharacterBodyColor,
   StylizedAnatomyOptions,
@@ -97,11 +99,16 @@ interface AIAssistantPanelProps {
       dominantColor: string;
       accentColor: string;
       syncSkinColor?: string;
+      bodyCanvas?: HTMLCanvasElement | null;
+      bodyLayerMode?: 'full' | 'shading_only';
     }
   ) => void;
   onApplyFullOutfitAdaptation: (payload: {
     shirtCanvas: HTMLCanvasElement;
     pantsCanvas: HTMLCanvasElement;
+    shirtBodyCanvas?: HTMLCanvasElement | null;
+    pantsBodyCanvas?: HTMLCanvasElement | null;
+    bodyLayerMode?: 'full' | 'shading_only';
     label: string;
     addShading: boolean;
     anatomyOpts?: StylizedAnatomyOptions;
@@ -238,6 +245,13 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [clothesBackImg, setClothesBackImg] = useState<HTMLImageElement | null>(null);
   const [clothesRightImg, setClothesRightImg] = useState<HTMLImageElement | null>(null);
   const [clothesLeftImg, setClothesLeftImg] = useState<HTMLImageElement | null>(null);
+
+  const [bodyFrontImg, setBodyFrontImg] = useState<HTMLImageElement | null>(null);
+  const [bodyBackImg, setBodyBackImg] = useState<HTMLImageElement | null>(null);
+  const [bodyRightImg, setBodyRightImg] = useState<HTMLImageElement | null>(null);
+  const [bodyLeftImg, setBodyLeftImg] = useState<HTMLImageElement | null>(null);
+  const [bodyTextureMode, setBodyTextureMode] = useState<BodyTextureTransferMode>('full');
+  const [bodyDetailStrength, setBodyDetailStrength] = useState<number>(0.65);
 
   const [previewSide, setPreviewSide] = useState<'front' | 'back' | 'right' | 'left' | 'clothes'>('front');
   const [poseMode, setPoseMode] = useState<CharacterPoseMode>('t-pose');
@@ -533,6 +547,43 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     });
   };
 
+  const buildBodyLayerFor = (
+    targetGarment: GarmentType,
+    frontRegs: AnatomicalRegions,
+    backRegs: AnatomicalRegions | null,
+    rSideTorso: NormRect | null,
+    lSideTorso: NormRect | null,
+    rSideLimb: NormRect | null,
+    lSideLimb: NormRect | null
+  ): HTMLCanvasElement | undefined => {
+    if (bodyTextureMode === 'off') return undefined;
+    const srcFront = bodyFrontImg || frontImg;
+    if (!srcFront) return undefined;
+    const hasDedicatedBodyPass = Boolean(bodyFrontImg);
+    return project3DBodyTextureToRobloxUV(
+      srcFront,
+      hasDedicatedBodyPass ? bodyBackImg : backImg,
+      targetGarment,
+      poseMode,
+      frontRegs,
+      {
+        bodyColor: anatomyOpts.bodyColor,
+        bodyMode: bodyTextureMode,
+        detailStrength: bodyDetailStrength,
+        backRegions: backRegs,
+        bodyRightImg: useRealSideViews ? (hasDedicatedBodyPass ? bodyRightImg : rightImg) : null,
+        bodyLeftImg: useRealSideViews ? (hasDedicatedBodyPass ? bodyLeftImg : leftImg) : null,
+        rightSideTorsoRect: rSideTorso,
+        leftSideTorsoRect: lSideTorso,
+        rightSideLimbRect: rSideLimb,
+        leftSideLimbRect: lSideLimb,
+        removeBg: !hasDedicatedBodyPass && removeBg,
+        bgTolerance,
+        blockyR6Fit,
+      }
+    );
+  };
+
   const handleSynthesizeCleanR6Outfit = () => {
     if (!outfitBlueprint) return;
     const bpToUse: DetectedOutfitBlueprint = {
@@ -545,9 +596,53 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       frontName.replace(/\.[^.]+$/, '') ||
       'Modelo 3D';
 
+    let shirtBodyCanvas: HTMLCanvasElement | undefined;
+    let pantsBodyCanvas: HTMLCanvasElement | undefined;
+    if (frontImg && bodyTextureMode !== 'off') {
+      const shirtRegs =
+        garment === 'shirt'
+          ? regions
+          : autoDetectCharacterRegions(frontImg, poseMode, 'shirt', bgTolerance, false).regions;
+      const pantsRegs =
+        garment === 'pants'
+          ? regions
+          : autoDetectCharacterRegions(frontImg, poseMode, 'pants', bgTolerance, false).regions;
+      const shirtBackRegs = backImg
+        ? garment === 'shirt'
+          ? backRegions
+          : autoDetectCharacterRegions(backImg, poseMode, 'shirt', bgTolerance, true).regions
+        : null;
+      const pantsBackRegs = backImg
+        ? garment === 'pants'
+          ? backRegions
+          : autoDetectCharacterRegions(backImg, poseMode, 'pants', bgTolerance, true).regions
+        : null;
+      shirtBodyCanvas = buildBodyLayerFor(
+        'shirt',
+        shirtRegs,
+        shirtBackRegs,
+        rightImg ? (garment === 'shirt' ? rightSideTorsoRect : autoDetectSideRegion(rightImg, shirtRegs.torso, bgTolerance)) : null,
+        leftImg ? (garment === 'shirt' ? leftSideTorsoRect : autoDetectSideRegion(leftImg, shirtRegs.torso, bgTolerance)) : null,
+        null,
+        null
+      );
+      pantsBodyCanvas = buildBodyLayerFor(
+        'pants',
+        pantsRegs,
+        pantsBackRegs,
+        rightImg ? (garment === 'pants' ? rightSideTorsoRect : autoDetectSideRegion(rightImg, pantsRegs.torso, bgTolerance)) : null,
+        leftImg ? (garment === 'pants' ? leftSideTorsoRect : autoDetectSideRegion(leftImg, pantsRegs.torso, bgTolerance)) : null,
+        rightImg ? (garment === 'pants' ? rightSideLimbRect : autoDetectSideRegion(rightImg, pantsRegs.rightLimb, bgTolerance)) : null,
+        leftImg ? (garment === 'pants' ? leftSideLimbRect : autoDetectSideRegion(leftImg, pantsRegs.leftLimb, bgTolerance)) : null
+      );
+    }
+
     onApplyFullOutfitAdaptation({
       shirtCanvas,
       pantsCanvas,
+      shirtBodyCanvas,
+      pantsBodyCanvas,
+      bodyLayerMode: bodyTextureMode !== 'off' ? bodyTextureMode : undefined,
       label: `R6 Vector Limpio · ${labelBase}`,
       addShading: false, // Clean synthesizer already renders crisp tailored fabric shading!
       anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
@@ -571,7 +666,20 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         im.src = src;
       });
 
-    const [fImg, bImg, rImg, lImg, cfImg, cbImg, crImg, clImg, bodyImg] = await Promise.all([
+    const [
+      fImg,
+      bImg,
+      rImg,
+      lImg,
+      cfImg,
+      cbImg,
+      crImg,
+      clImg,
+      bodyFImg,
+      bodyBImg,
+      bodyRImg,
+      bodyLImg,
+    ] = await Promise.all([
       loadImage(scan.frontDataUrl),
       loadImage(scan.backDataUrl),
       loadImage(scan.rightDataUrl),
@@ -581,6 +689,9 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       scan.clothesRightDataUrl ? loadImage(scan.clothesRightDataUrl) : Promise.resolve(null),
       scan.clothesLeftDataUrl ? loadImage(scan.clothesLeftDataUrl) : Promise.resolve(null),
       scan.bodyFrontDataUrl ? loadImage(scan.bodyFrontDataUrl) : Promise.resolve(null),
+      scan.bodyBackDataUrl ? loadImage(scan.bodyBackDataUrl) : Promise.resolve(null),
+      scan.bodyRightDataUrl ? loadImage(scan.bodyRightDataUrl) : Promise.resolve(null),
+      scan.bodyLeftDataUrl ? loadImage(scan.bodyLeftDataUrl) : Promise.resolve(null),
     ]);
 
     setScanned3DInfo(scan);
@@ -599,6 +710,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     setClothesBackImg(cbImg);
     setClothesRightImg(crImg);
     setClothesLeftImg(clImg);
+    setBodyFrontImg(bodyFImg);
+    setBodyBackImg(bodyBImg);
+    setBodyRightImg(bodyRImg);
+    setBodyLeftImg(bodyLImg);
+
+    const bodyImg = bodyFImg;
 
     let frontRegs = regions;
     if (resetBoxes) {
@@ -788,6 +905,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       setClothesBackImg(null);
       setClothesRightImg(null);
       setClothesLeftImg(null);
+      setBodyFrontImg(null);
+      setBodyBackImg(null);
+      setBodyRightImg(null);
+      setBodyLeftImg(null);
 
       const { session, initialScan } = await load3DModelSession(file);
       modelSessionRef.current = session;
@@ -826,6 +947,10 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           setClothesBackImg(null);
           setClothesRightImg(null);
           setClothesLeftImg(null);
+          setBodyFrontImg(null);
+          setBodyBackImg(null);
+          setBodyRightImg(null);
+          setBodyLeftImg(null);
           setFrontImg(img);
           setFrontDataUrl(dataUrl);
           setFrontName(file.name);
@@ -1280,6 +1405,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         useRealSideViews,
       }
     );
+    const bodyCanvas = buildBodyLayerFor(
+      garment,
+      regions,
+      backImg ? backRegions : null,
+      rightImg ? rightSideTorsoRect : null,
+      leftImg ? leftSideTorsoRect : null,
+      rightImg ? rightSideLimbRect : null,
+      leftImg ? leftSideLimbRect : null
+    );
     onApplyAdaptedGarment(
       garment,
       adapted.canvas,
@@ -1290,6 +1424,8 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         dominantColor: adapted.dominantColor,
         accentColor: adapted.accentColor,
         syncSkinColor: syncSkinToAvatar ? anatomyOpts.bodyColor : undefined,
+        bodyCanvas,
+        bodyLayerMode: bodyTextureMode !== 'off' ? bodyTextureMode : undefined,
       }
     );
   };
@@ -1412,9 +1548,31 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       }
     );
 
+    const shirtBodyCanvas = buildBodyLayerFor(
+      'shirt',
+      shirtRegions,
+      shirtBackRegions,
+      shirtRightSideTorso,
+      shirtLeftSideTorso,
+      null,
+      null
+    );
+    const pantsBodyCanvas = buildBodyLayerFor(
+      'pants',
+      pantsRegions,
+      pantsBackRegions,
+      pantsRightSideTorso,
+      pantsLeftSideTorso,
+      pantsRightSideLimb,
+      pantsLeftSideLimb
+    );
+
     onApplyFullOutfitAdaptation({
       shirtCanvas: shirtAdapted.canvas,
       pantsCanvas: pantsAdapted.canvas,
+      shirtBodyCanvas,
+      pantsBodyCanvas,
+      bodyLayerMode: bodyTextureMode !== 'off' ? bodyTextureMode : undefined,
       label: `R6 2D · ${frontName.replace(/\.[^.]+$/, '') || 'Modelo'}`,
       addShading: addAutoShading,
       anatomyOpts: anatomyOpts.enabled ? anatomyOpts : undefined,
@@ -2657,6 +2815,76 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                   value={activeZoneRect.h}
                   onChange={(e) => updateSelectedZone({ h: Number(e.target.value) })}
                 />
+              </div>
+
+              {/* 3D Body Texture, Color, Shading & Wrinkles Transfer (v1.9.0) */}
+              <div className="ai-body-transfer-box" style={{
+                marginTop: 8,
+                marginBottom: 8,
+                padding: '8px 9px',
+                borderRadius: 8,
+                background: 'rgba(14, 165, 233, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.25)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, fontWeight: 700, color: '#e2e8f0' }}>
+                  <span>Textura del Cuerpo 3D (Color, Sombreado y Arrugas)</span>
+                  {bodyFrontImg && (
+                    <span style={{ fontSize: 10, color: '#38bdf8', fontWeight: 600 }}>4 vistas OK</span>
+                  )}
+                </div>
+                <div className="segmented" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                  <button
+                    type="button"
+                    className={`seg-btn ${bodyTextureMode === 'full' ? 'active' : ''}`}
+                    style={{ fontSize: 10, padding: '4px 5px' }}
+                    onClick={() => setBodyTextureMode('full')}
+                    title="Copia minuciosamente el color, textura, sombreado y arrugas reales del cuerpo 3D en una capa separada debajo de la ropa"
+                  >
+                    Cuerpo Completo
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${bodyTextureMode === 'shading_only' ? 'active' : ''}`}
+                    style={{ fontSize: 10, padding: '4px 5px' }}
+                    onClick={() => setBodyTextureMode('shading_only')}
+                    title="Extrae solo las sombras, relieves y arrugas reales sobre piel transparente para cualquier tono de avatar Roblox"
+                  >
+                    Solo Arrugas
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${bodyTextureMode === 'off' ? 'active' : ''}`}
+                    style={{ fontSize: 10, padding: '4px 5px' }}
+                    onClick={() => setBodyTextureMode('off')}
+                    title="No copiar la textura del cuerpo 3D (solo la ropa)"
+                  >
+                    Sin Cuerpo
+                  </button>
+                </div>
+                {bodyTextureMode !== 'off' && (
+                  <>
+                    <div className="slider-row" style={{ marginTop: 2 }}>
+                      <div className="slider-label">
+                        <span>Detalle de Arrugas y Sombreado</span>
+                        <strong>{Math.round(bodyDetailStrength * 100)}%</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={bodyDetailStrength}
+                        onChange={(e) => setBodyDetailStrength(Number(e.target.value))}
+                      />
+                    </div>
+                    <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.35 }}>
+                      Se crea como capa independiente (<strong>Cuerpo 3D · Textura y Arrugas</strong>) debajo de la ropa para que puedas editar, mover o retocar ambas capas con las herramientas estilo Paint.NET.
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* R6 Cubic Usable Clothing Toggles */}

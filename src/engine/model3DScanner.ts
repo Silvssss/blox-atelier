@@ -54,8 +54,11 @@ export interface Scanned3DModelResult {
   clothesBackDataUrl: string | null;
   clothesRightDataUrl: string | null;
   clothesLeftDataUrl: string | null;
-  /** Separate Body-Only render for exact skin/fur color sampling without clothes interference */
+  /** Separate 4-view Body-Only renders for copying exact 3D body texture, fur color, shading & wrinkles */
   bodyFrontDataUrl: string | null;
+  bodyBackDataUrl: string | null;
+  bodyRightDataUrl: string | null;
+  bodyLeftDataUrl: string | null;
   meshNames: string[];
   materialColors: Array<{ name: string; hex: string; role: MaterialRole }>;
   materialSlots: Model3DMaterialSlot[];
@@ -397,11 +400,17 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
     clothesLeftDataUrl = captureFrom(8, 0, 0);
   }
 
-  // Pass 3: Body-Only pass (hides Clothing so we sample the 100% exact skin/fur color!)
+  // Pass 3: Full 4-View Body-Only pass (hides Clothing so we copy exact skin/fur texture, shading & wrinkles!)
   let bodyFrontDataUrl: string | null = null;
+  let bodyBackDataUrl: string | null = null;
+  let bodyRightDataUrl: string | null = null;
+  let bodyLeftDataUrl: string | null = null;
   if (hasBodySlot && hasClothingSlot) {
     applyRoleVisibility('body');
     bodyFrontDataUrl = captureFrom(0, 0, 8);
+    bodyBackDataUrl = captureFrom(0, 0, -8);
+    bodyRightDataUrl = captureFrom(-8, 0, 0);
+    bodyLeftDataUrl = captureFrom(8, 0, 0);
   }
 
   // Restore original materials & user visibility and dispose temporary override materials
@@ -433,6 +442,9 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
     clothesRightDataUrl,
     clothesLeftDataUrl,
     bodyFrontDataUrl,
+    bodyBackDataUrl,
+    bodyRightDataUrl,
+    bodyLeftDataUrl,
     meshNames: session.meshNames,
     materialColors,
     materialSlots: session.slotRefs.map((r) => ({ ...r.slot })),

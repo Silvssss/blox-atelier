@@ -359,3 +359,548 @@ export function buildPromoShowcaseCard(
     img.src = avatarDataUrl;
   });
 }
+
+// =============================================================================
+// PAINT.NET-STYLE RASTER ADJUSTMENTS, FILTERS, CLONE STAMP, BLUR BRUSH & WAND
+// =============================================================================
+
+export interface PixelSelectionMask {
+  mask: Uint8Array; // length TEMPLATE_WIDTH * TEMPLATE_HEIGHT (1 = selected, 0 = unselected)
+  bounds: { x: number; y: number; w: number; h: number };
+}
+
+/**
+ * Paint.NET Brightness (-100..100) & Contrast (-100..100) adjustment!
+ * Respects an optional selection mask so you can brighten/contrast ONLY the selected zone.
+ */
+export function applyBrightnessContrastFx(
+  canvas: HTMLCanvasElement,
+  brightness: number,
+  contrast: number,
+  selectionMask?: Uint8Array | null
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const img = ctx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  const d = img.data;
+  const bOff = (brightness / 100) * 110;
+  const cVal = (contrast / 100) * 255;
+  const cFactor = (259 * (cVal + 255)) / (255 * (259 - cVal));
+
+  for (let p = 0; p < TEMPLATE_WIDTH * TEMPLATE_HEIGHT; p++) {
+    if (selectionMask && !selectionMask[p]) continue;
+    const i = p * 4;
+    if (d[i + 3] === 0) continue;
+    for (let c = 0; c < 3; c++) {
+      let v = d[i + c] + bOff;
+      v = cFactor * (v - 128) + 128;
+      d[i + c] = Math.max(0, Math.min(255, Math.round(v)));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Paint.NET Gaussian-style separable Blur (radius 1..8 px) with alpha-premultiplication
+ * so transparent edges never pick up dark halos!
+ */
+export function applyGaussianBlurFx(
+  canvas: HTMLCanvasElement,
+  radius = 2,
+  selectionMask?: Uint8Array | null
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const r = Math.max(1, Math.min(8, Math.round(radius)));
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const srcImg = ctx.getImageData(0, 0, w, h);
+  const src = srcImg.data;
+  const tmp = new Float32Array(src.length);
+  const out = new Uint8ClampedArray(src);
+
+  // Build triangular/Gaussian weights
+  const weights: number[] = [];
+  let wTotal = 0;
+  const sigma = Math.max(0.8, r * 0.55);
+  for (let k = -r; k <= r; k++) {
+    const wt = Math.exp(-(k * k) / (2 * sigma * sigma));
+    weights.push(wt);
+    wTotal += wt;
+  }
+  for (let k = 0; k < weights.length; k++) weights[k] /= wTotal;
+
+  // Horizontal pass (premultiplied RGB)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let pr = 0,
+        pg = 0,
+        pb = 0,
+        pa = 0;
+      for (let k = -r; k <= r; k++) {
+        const sx = Math.max(0, Math.min(w - 1, x + k));
+        const si = (y * w + sx) * 4;
+        const wt = weights[k + r];
+        const a = src[si + 3] / 255;
+        pr += src[si] * a * wt;
+        pg += src[si + 1] * a * wt;
+        pb += src[si + 2] * a * wt;
+        pa += src[si + 3] * wt;
+      }
+      const di = (y * w + x) * 4;
+      tmp[di] = pr;
+      tmp[di + 1] = pg;
+      tmp[di + 2] = pb;
+      tmp[di + 3] = pa;
+    }
+  }
+
+  // Vertical pass
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (selectionMask && !selectionMask[p]) continue;
+      let pr = 0,
+        pg = 0,
+        pb = 0,
+        pa = 0;
+      for (let k = -r; k <= r; k++) {
+        const sy = Math.max(0, Math.min(h - 1, y + k));
+        const si = (sy * w + x) * 4;
+        const wt = weights[k + r];
+        pr += tmp[si] * wt;
+        pg += tmp[si + 1] * wt;
+        pb += tmp[si + 2] * wt;
+        pa += tmp[si + 3] * wt;
+      }
+      const di = p * 4;
+      if (pa < 2) {
+        out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+      } else {
+        const invA = 255 / pa;
+        out[di] = Math.max(0, Math.min(255, Math.round(pr * invA)));
+        out[di + 1] = Math.max(0, Math.min(255, Math.round(pg * invA)));
+        out[di + 2] = Math.max(0, Math.min(255, Math.round(pb * invA)));
+        out[di + 3] = Math.max(0, Math.min(255, Math.round(pa)));
+      }
+    }
+  }
+
+  ctx.putImageData(new ImageData(out, w, h), 0, 0);
+}
+
+/**
+ * Paint.NET Sharpen / Wrinkle Detail Boost (amount 0.1..1.2).
+ */
+export function applySharpenFx(
+  canvas: HTMLCanvasElement,
+  amount = 0.55,
+  selectionMask?: Uint8Array | null
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const img = ctx.getImageData(0, 0, w, h);
+  const src = new Uint8ClampedArray(img.data);
+  const dst = img.data;
+
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (selectionMask && !selectionMask[p]) continue;
+      const idx = p * 4;
+      if (src[idx + 3] < 40) continue;
+      for (let c = 0; c < 3; c++) {
+        const center = src[idx + c];
+        const avg =
+          (src[((y - 1) * w + x) * 4 + c] +
+            src[((y + 1) * w + x) * 4 + c] +
+            src[(y * w + x - 1) * 4 + c] +
+            src[(y * w + x + 1) * 4 + c]) *
+          0.25;
+        dst[idx + c] = Math.max(0, Math.min(255, Math.round(center + (center - avg) * amount)));
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Paint.NET Auto-Level (stretches luminance histogram gently to revive washed-out or dark scans).
+ */
+export function applyAutoLevelsFx(
+  canvas: HTMLCanvasElement,
+  selectionMask?: Uint8Array | null
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+
+  const lums: number[] = [];
+  for (let p = 0; p < w * h; p++) {
+    if (selectionMask && !selectionMask[p]) continue;
+    const i = p * 4;
+    if (d[i + 3] < 80) continue;
+    lums.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+  }
+  if (lums.length < 30) return;
+  lums.sort((a, b) => a - b);
+  const lo = lums[Math.floor(lums.length * 0.02)];
+  const hi = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.98))];
+  if (hi - lo < 12) return;
+
+  const scale = 235 / (hi - lo);
+  for (let p = 0; p < w * h; p++) {
+    if (selectionMask && !selectionMask[p]) continue;
+    const i = p * 4;
+    if (d[i + 3] === 0) continue;
+    for (let c = 0; c < 3; c++) {
+      d[i + c] = Math.max(0, Math.min(255, Math.round((d[i + c] - lo) * scale + 8)));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Paint.NET Edge Feather / Anti-alias smooth pass for jagged cutout edges.
+ */
+export function applySmoothEdgesFx(
+  canvas: HTMLCanvasElement,
+  selectionMask?: Uint8Array | null
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const img = ctx.getImageData(0, 0, w, h);
+  const src = new Uint8ClampedArray(img.data);
+  const dst = img.data;
+
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (selectionMask && !selectionMask[p]) continue;
+      const i = p * 4;
+      const aC = src[i + 3];
+      let aMin = aC;
+      let aMax = aC;
+      let aSum = aC * 2;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const na = src[((y + dy) * w + (x + dx)) * 4 + 3];
+          if (na < aMin) aMin = na;
+          if (na > aMax) aMax = na;
+          aSum += na;
+        }
+      }
+      // Only smooth pixels along alpha boundaries (keeps interior details 100% sharp!)
+      if (aMax - aMin > 45) {
+        dst[i + 3] = Math.round(aSum / 10);
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Paint.NET Clone Stamp stroke: copies textured pixels seamlessly from (srcX, srcY) offset into targetCanvas!
+ */
+export function applyCloneStampSegment(
+  targetCanvas: HTMLCanvasElement,
+  sourceCanvas: HTMLCanvasElement,
+  offsetX: number,
+  offsetY: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  size: number,
+  opacity: number
+) {
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return;
+  const radius = Math.max(2, size / 2);
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.35)));
+
+  const stamp = document.createElement('canvas');
+  const dSize = Math.ceil(radius * 2 + 2);
+  stamp.width = dSize;
+  stamp.height = dSize;
+  const sctx = stamp.getContext('2d')!;
+
+  for (let s = 0; s <= steps; s++) {
+    const t = steps === 0 ? 0 : s / steps;
+    const cx = x0 + (x1 - x0) * t;
+    const cy = y0 + (y1 - y0) * t;
+    const sx = cx + offsetX;
+    const sy = cy + offsetY;
+
+    sctx.clearRect(0, 0, dSize, dSize);
+    sctx.save();
+    sctx.globalCompositeOperation = 'source-over';
+    sctx.drawImage(
+      sourceCanvas,
+      sx - radius,
+      sy - radius,
+      radius * 2,
+      radius * 2,
+      1,
+      1,
+      radius * 2,
+      radius * 2
+    );
+    // Soft circular brush mask so cloned textures blend seamlessly!
+    sctx.globalCompositeOperation = 'destination-in';
+    const grad = sctx.createRadialGradient(
+      radius + 1,
+      radius + 1,
+      radius * 0.4,
+      radius + 1,
+      radius + 1,
+      radius
+    );
+    grad.addColorStop(0, 'rgba(0,0,0,1)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, dSize, dSize);
+    sctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.drawImage(stamp, cx - radius - 1, cy - radius - 1);
+    ctx.restore();
+  }
+}
+
+/**
+ * Paint.NET Local Blur / Soften Brush stroke for blending seams and rough edges!
+ */
+export function applyBlurBrushSegment(
+  canvas: HTMLCanvasElement,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  size: number,
+  opacity: number
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const radius = Math.max(3, Math.round(size / 2));
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(2, radius * 0.45)));
+
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+
+  for (let s = 0; s <= steps; s++) {
+    const t = steps === 0 ? 0 : s / steps;
+    const cx = Math.round(x0 + (x1 - x0) * t);
+    const cy = Math.round(y0 + (y1 - y0) * t);
+
+    const bx0 = Math.max(1, cx - radius);
+    const by0 = Math.max(1, cy - radius);
+    const bx1 = Math.min(w - 2, cx + radius);
+    const by1 = Math.min(h - 2, cy + radius);
+    const bw = bx1 - bx0 + 1;
+    const bh = by1 - by0 + 1;
+    if (bw < 3 || bh < 3) continue;
+
+    const patch = ctx.getImageData(bx0 - 1, by0 - 1, bw + 2, bh + 2);
+    const src = new Uint8ClampedArray(patch.data);
+    const dst = patch.data;
+    const pw = bw + 2;
+    const r2 = radius * radius;
+    const blend = Math.max(0.15, Math.min(0.85, opacity * 0.65));
+
+    for (let py = 1; py <= bh; py++) {
+      const dy = by0 + py - 1 - cy;
+      for (let px = 1; px <= bw; px++) {
+        const dx = bx0 + px - 1 - cx;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > r2) continue;
+        const falloff = (1 - Math.sqrt(d2) / radius) * blend;
+        const idx = (py * pw + px) * 4;
+        if (src[idx + 3] < 8) continue;
+
+        let r = 0,
+          g = 0,
+          b = 0,
+          a = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          for (let kx = -1; kx <= 1; kx++) {
+            const ki = ((py + ky) * pw + (px + kx)) * 4;
+            r += src[ki];
+            g += src[ki + 1];
+            b += src[ki + 2];
+            a += src[ki + 3];
+          }
+        }
+        dst[idx] = Math.round(src[idx] * (1 - falloff) + (r / 9) * falloff);
+        dst[idx + 1] = Math.round(src[idx + 1] * (1 - falloff) + (g / 9) * falloff);
+        dst[idx + 2] = Math.round(src[idx + 2] * (1 - falloff) + (b / 9) * falloff);
+        dst[idx + 3] = Math.round(src[idx + 3] * (1 - falloff) + (a / 9) * falloff);
+      }
+    }
+    ctx.putImageData(patch, bx0 - 1, by0 - 1);
+  }
+}
+
+/**
+ * Paint.NET Magic Wand flood selection (tolerance 5..100) on the active layer!
+ */
+export function computeMagicWandMask(
+  canvas: HTMLCanvasElement,
+  startX: number,
+  startY: number,
+  tolerance = 28
+): PixelSelectionMask | null {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const sx = Math.max(0, Math.min(w - 1, Math.floor(startX)));
+  const sy = Math.max(0, Math.min(h - 1, Math.floor(startY)));
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  const si = (sy * w + sx) * 4;
+  const tr = data[si];
+  const tg = data[si + 1];
+  const tb = data[si + 2];
+  const ta = data[si + 3];
+
+  const mask = new Uint8Array(w * h);
+  const visited = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  let sp = 0;
+  const startIdx = sy * w + sx;
+  stack[sp++] = startIdx;
+  visited[startIdx] = 1;
+
+  const tolSq = (tolerance * 2.55) * (tolerance * 2.55);
+  let minX = sx,
+    maxX = sx,
+    minY = sy,
+    maxY = sy;
+  let count = 0;
+
+  while (sp > 0) {
+    const p = stack[--sp];
+    const x = p % w;
+    const y = (p - x) / w;
+    const i = p * 4;
+
+    const dr = data[i] - tr;
+    const dg = data[i + 1] - tg;
+    const db = data[i + 2] - tb;
+    const da = data[i + 3] - ta;
+    const distSq = dr * dr + dg * dg + db * db + da * da;
+    if (distSq > tolSq) continue;
+
+    mask[p] = 1;
+    count++;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+
+    if (x > 0 && !visited[p - 1]) {
+      visited[p - 1] = 1;
+      stack[sp++] = p - 1;
+    }
+    if (x + 1 < w && !visited[p + 1]) {
+      visited[p + 1] = 1;
+      stack[sp++] = p + 1;
+    }
+    if (y > 0 && !visited[p - w]) {
+      visited[p - w] = 1;
+      stack[sp++] = p - w;
+    }
+    if (y + 1 < h && !visited[p + w]) {
+      visited[p + w] = 1;
+      stack[sp++] = p + w;
+    }
+  }
+
+  if (count === 0) return null;
+  return {
+    mask,
+    bounds: { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 },
+  };
+}
+
+/**
+ * Rasterizes a polygon (Lasso) or rectangle into a PixelSelectionMask.
+ */
+export function buildPolygonSelectionMask(
+  points: Array<{ x: number; y: number }>
+): PixelSelectionMask | null {
+  if (points.length < 3) return null;
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const tmp = createBlankCanvas();
+  const ctx = tmp.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const mask = new Uint8Array(w * h);
+  let minX = w,
+    minY = h,
+    maxX = -1,
+    maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (d[p * 4 + 3] > 127) {
+        mask[p] = 1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return {
+    mask,
+    bounds: { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 },
+  };
+}
+
+export function buildRectSelectionMask(
+  x: number,
+  y: number,
+  rw: number,
+  rh: number
+): PixelSelectionMask | null {
+  const w = TEMPLATE_WIDTH;
+  const h = TEMPLATE_HEIGHT;
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(Math.min(x, x + rw))));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(Math.min(y, y + rh))));
+  const x1 = Math.max(0, Math.min(w, Math.ceil(Math.max(x, x + rw))));
+  const y1 = Math.max(0, Math.min(h, Math.ceil(Math.max(y, y + rh))));
+  if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+  const mask = new Uint8Array(w * h);
+  for (let py = y0; py < y1; py++) {
+    for (let px = x0; px < x1; px++) {
+      mask[py * w + px] = 1;
+    }
+  }
+  return {
+    mask,
+    bounds: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+  };
+}

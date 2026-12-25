@@ -48,6 +48,11 @@ import {
   Bot,
   Plug,
   Check,
+  BoxSelect,
+  Lasso,
+  Move,
+  Stamp,
+  Droplet,
 } from 'lucide-react';
 import {
   BlendMode,
@@ -80,9 +85,14 @@ import {
   StampStyle,
 } from './engine/proceduralGenerators';
 import {
+  applyAutoLevelsFx,
+  applyBrightnessContrastFx,
   applyDropShadowFx,
+  applyGaussianBlurFx,
   applyInvertColorsFx,
   applyOutlineFxToCanvas,
+  applySharpenFx,
+  applySmoothEdgesFx,
   applyVintageGrungeFx,
   buildPromoShowcaseCard,
   buildWatermarkedPreviewCanvas,
@@ -237,6 +247,15 @@ export default function App() {
   const [hslHue, setHslHue] = useState(0);
   const [hslSat, setHslSat] = useState(0);
   const [hslLight, setHslLight] = useState(0);
+
+  // Paint.NET Tools & Filters state
+  const [wandTolerance, setWandTolerance] = useState(28);
+  const [fxBrightness, setFxBrightness] = useState(0);
+  const [fxContrast, setFxContrast] = useState(0);
+  const [fxBlurRadius, setFxBlurRadius] = useState(2);
+  const [fxSharpenAmt, setFxSharpenAmt] = useState(55);
+  const selectionMaskRef = useRef<Uint8Array | null>(null);
+  const [hasSelectionMask, setHasSelectionMask] = useState(false);
 
   // Undo / Redo Stacks per garment
   const historyRef = useRef<{
@@ -632,12 +651,18 @@ export default function App() {
         e: 'eraser',
         g: 'fill',
         i: 'eyedropper',
+        m: 'select-rect',
+        q: 'select-lasso',
+        w: 'magic-wand',
+        v: 'move-selection',
+        s: 'clone',
+        u: 'blur-brush',
         l: 'line',
         r: 'rect',
         o: 'ellipse',
         d: 'gradient',
         t: 'text',
-        v: 'decal',
+        k: 'decal',
       };
       const mapped = keyMap[e.key.toLowerCase()];
       if (mapped && !e.ctrlKey && !e.metaKey) {
@@ -1029,7 +1054,48 @@ export default function App() {
     showToast('Plan de IA aplicado en capas editables');
   };
 
-  // Apply adapted 3D model onto a single garment (Shirt or Pants)
+  // Paint.NET Adjustments & Filters (automatically targets active selection if one exists!)
+  const handleApplyPaintNetFx = (
+    fx: 'bc' | 'blur' | 'sharpen' | 'autolevels' | 'smooth'
+  ) => {
+    if (!activeLayer || activeLayer.locked) {
+      showToast('Desbloquea la capa activa para aplicar ajustes');
+      return;
+    }
+    const mask = selectionMaskRef.current;
+    const scopeLabel = mask ? 'zona seleccionada' : 'capa activa';
+    if (fx === 'bc') {
+      if (fxBrightness === 0 && fxContrast === 0) return;
+      pushUndoSnapshot();
+      applyBrightnessContrastFx(activeLayer.canvas, fxBrightness, fxContrast, mask);
+      setFxBrightness(0);
+      setFxContrast(0);
+      recompositeAll();
+      showToast(`Brillo/Contraste aplicado en ${scopeLabel}`);
+    } else if (fx === 'blur') {
+      pushUndoSnapshot();
+      applyGaussianBlurFx(activeLayer.canvas, fxBlurRadius, mask);
+      recompositeAll();
+      showToast(`Desenfoque Gaussiano (${fxBlurRadius}px) aplicado en ${scopeLabel}`);
+    } else if (fx === 'sharpen') {
+      pushUndoSnapshot();
+      applySharpenFx(activeLayer.canvas, fxSharpenAmt / 100, mask);
+      recompositeAll();
+      showToast(`Nitidez / Arrugas (${fxSharpenAmt}%) aplicada en ${scopeLabel}`);
+    } else if (fx === 'autolevels') {
+      pushUndoSnapshot();
+      applyAutoLevelsFx(activeLayer.canvas, mask);
+      recompositeAll();
+      showToast(`Auto-Niveles aplicados en ${scopeLabel}`);
+    } else if (fx === 'smooth') {
+      pushUndoSnapshot();
+      applySmoothEdgesFx(activeLayer.canvas, mask);
+      recompositeAll();
+      showToast(`Bordes suavizados en ${scopeLabel}`);
+    }
+  };
+
+  // Apply adapted 3D model onto a single garment (Shirt or Pants), with optional separate 3D Body Texture + Wrinkles layer!
   const handleApplyAdaptedGarment = (
     targetGarment: GarmentType,
     adaptedCanvas: HTMLCanvasElement,
@@ -1040,14 +1106,28 @@ export default function App() {
       dominantColor: string;
       accentColor: string;
       syncSkinColor?: string;
+      bodyCanvas?: HTMLCanvasElement | null;
+      bodyLayerMode?: 'full' | 'shading_only';
     }
   ) => {
     pushUndoSnapshot(targetGarment);
     const setter = targetGarment === 'shirt' ? setShirtState : setPantsState;
+    const newLayers = [];
+
+    if (options.bodyCanvas) {
+      const bodyLayer = createLayer(
+        options.bodyLayerMode === 'shading_only'
+          ? 'Sombreado y Arrugas 3D (Transp.)'
+          : 'Cuerpo 3D · Textura y Arrugas'
+      );
+      bodyLayer.canvas.getContext('2d')!.drawImage(options.bodyCanvas, 0, 0);
+      newLayers.push(bodyLayer);
+    }
+
     const adaptedLayer = createLayer(label);
     adaptedLayer.canvas.getContext('2d')!.drawImage(adaptedCanvas, 0, 0);
+    newLayers.push(adaptedLayer);
 
-    const newLayers = [adaptedLayer];
     if (options.anatomyOpts?.enabled) {
       newLayers.push(generateStylizedAnatomyLayer(targetGarment, options.anatomyOpts));
     }
@@ -1068,14 +1148,19 @@ export default function App() {
       texts: [],
     });
     showToast(
-      `Modelo 3D adaptado a ${targetGarment === 'shirt' ? 'Camisa' : 'Pantalón'} 585×559`
+      options.bodyCanvas
+        ? `Cuerpo 3D + Ropa adaptados a ${targetGarment === 'shirt' ? 'Camisa' : 'Pantalón'} en capas separadas`
+        : `Modelo 3D adaptado a ${targetGarment === 'shirt' ? 'Camisa' : 'Pantalón'} 585×559`
     );
   };
 
-  // Apply BOTH Shirt + Pants simultaneously from Front & Back 3D character views!
+  // Apply BOTH Shirt + Pants simultaneously (with separate 3D Body Texture + Wrinkles layers underneath!)
   const handleApplyFullOutfitAdaptation = (payload: {
     shirtCanvas: HTMLCanvasElement;
     pantsCanvas: HTMLCanvasElement;
+    shirtBodyCanvas?: HTMLCanvasElement | null;
+    pantsBodyCanvas?: HTMLCanvasElement | null;
+    bodyLayerMode?: 'full' | 'shading_only';
     label: string;
     addShading: boolean;
     anatomyOpts?: StylizedAnatomyOptions;
@@ -1086,9 +1171,19 @@ export default function App() {
     pushUndoSnapshot('shirt');
     pushUndoSnapshot('pants');
 
+    const shirtLayers = [];
+    if (payload.shirtBodyCanvas) {
+      const sBody = createLayer(
+        payload.bodyLayerMode === 'shading_only'
+          ? 'Sombreado y Arrugas 3D (Transp.)'
+          : 'Cuerpo 3D · Textura y Arrugas'
+      );
+      sBody.canvas.getContext('2d')!.drawImage(payload.shirtBodyCanvas, 0, 0);
+      shirtLayers.push(sBody);
+    }
     const shirtBase = createLayer(`${payload.label} (Camisa)`);
     shirtBase.canvas.getContext('2d')!.drawImage(payload.shirtCanvas, 0, 0);
-    const shirtLayers = [shirtBase];
+    shirtLayers.push(shirtBase);
     if (payload.anatomyOpts?.enabled) {
       shirtLayers.push(generateStylizedAnatomyLayer('shirt', payload.anatomyOpts));
     }
@@ -1096,9 +1191,19 @@ export default function App() {
       shirtLayers.push(generateShadingLayer('jacket', 0.42));
     }
 
+    const pantsLayers = [];
+    if (payload.pantsBodyCanvas) {
+      const pBody = createLayer(
+        payload.bodyLayerMode === 'shading_only'
+          ? 'Sombreado y Arrugas 3D (Transp.)'
+          : 'Cuerpo 3D · Textura y Arrugas'
+      );
+      pBody.canvas.getContext('2d')!.drawImage(payload.pantsBodyCanvas, 0, 0);
+      pantsLayers.push(pBody);
+    }
     const pantsBase = createLayer(`${payload.label} (Pantalón)`);
     pantsBase.canvas.getContext('2d')!.drawImage(payload.pantsCanvas, 0, 0);
-    const pantsLayers = [pantsBase];
+    pantsLayers.push(pantsBase);
     if (payload.addShading) {
       pantsLayers.push(generateShadingLayer('denim', 0.42));
     }
@@ -1119,7 +1224,11 @@ export default function App() {
       decals: [],
       texts: [],
     });
-    showToast('Set completo (Camisa + Pantalón + Rasgos) adaptado desde el modelo 3D');
+    showToast(
+      payload.shirtBodyCanvas
+        ? 'Set completo (Cuerpo 3D + Arrugas + Ropa) adaptado en capas editables'
+        : 'Set completo (Camisa + Pantalón + Rasgos) adaptado desde el modelo 3D'
+    );
   };
 
   // Add standalone Stylized Body & Anatomy Shading layer
@@ -1897,12 +2006,18 @@ export default function App() {
 
       {/* ================= MAIN 3-COLUMN WORKSPACE ================= */}
       <main className="studio-body">
-        {/* 1. LEFT TOOL RAIL */}
-        <aside className="tool-rail" aria-label="Herramientas de dibujo">
+        {/* 1. LEFT TOOL RAIL (PAINT.NET + ROBLOX STUDIO TOOLS) */}
+        <aside className="tool-rail" aria-label="Herramientas de dibujo" style={{ overflowY: 'auto' }}>
           {(
             [
+              ['select-rect', BoxSelect, 'Selección Rectangular (M) · Arrastra dentro para mover'],
+              ['select-lasso', Lasso, 'Lazo Libre (Q) · Selecciona cualquier detalle'],
+              ['magic-wand', Wand2, 'Varita Mágica (W) · Selecciona por color'],
+              ['move-selection', Move, 'Mover / Escalar / Rotar Selección (V)'],
               ['brush', Brush, 'Pincel (B)'],
               ['eraser', Eraser, 'Borrador (E)'],
+              ['clone', Stamp, 'Tampón de Clonar (S) · Alt+Clic fija origen'],
+              ['blur-brush', Droplet, 'Suavizar / Difuminar Bordes (U)'],
               ['fill', PaintBucket, 'Bote de Pintura (G)'],
               ['eyedropper', Pipette, 'Cuentagotas (I)'],
               ['line', Minus, 'Línea Recta (L)'],
@@ -1910,7 +2025,7 @@ export default function App() {
               ['ellipse', Circle, 'Elipse / Círculo (O)'],
               ['gradient', Blend, 'Degradado (D)'],
               ['text', Type, 'Texto Vectorial (T)'],
-              ['decal', ImagePlus, 'Calcomanías / Logos (V)'],
+              ['decal', ImagePlus, 'Calcomanías / Logos (K)'],
             ] as Array<[ToolId, React.ElementType, string]>
           ).map(([id, Icon, label]) => (
             <button
@@ -1919,10 +2034,12 @@ export default function App() {
               title={label}
               onClick={() => {
                 setTool(id);
-                if (id === 'text' || id === 'decal') setLeftTab('tool');
+                if (id === 'text' || id === 'decal' || id === 'magic-wand' || id === 'clone') {
+                  setLeftTab('tool');
+                }
               }}
             >
-              <Icon size={17} />
+              <Icon size={16} />
             </button>
           ))}
 
@@ -2072,9 +2189,62 @@ export default function App() {
               />
             )}
 
-            {/* TAB 2: TOOL PROPERTIES, TEXT & DECALS */}
+            {/* TAB 2: TOOL PROPERTIES, PAINT.NET SELECTION, TEXT & DECALS */}
             {leftTab === 'tool' && (
               <>
+                {(tool === 'magic-wand' ||
+                  tool === 'select-rect' ||
+                  tool === 'select-lasso' ||
+                  tool === 'move-selection') && (
+                  <div className="section-block">
+                    <div className="section-title">
+                      <span>Edición y Selección (Paint.NET)</span>
+                    </div>
+                    <p className="action-card-sub" style={{ margin: 0 }}>
+                      {tool === 'magic-wand'
+                        ? 'Haz clic sobre un color para seleccionar toda esa zona. Arrastra dentro para mover o pulsa Supr para borrar.'
+                        : tool === 'select-lasso'
+                        ? 'Dibuja un contorno libre alrededor de cualquier detalle (moño, manga, arruga) y arrástralo para mover o escalar.'
+                        : tool === 'move-selection'
+                        ? 'Arrastra para mover los píxeles, usa las 4 esquinas para escalar (Shift proporcional) o la bolita naranja para rotar.'
+                        : 'Arrastra un rectángulo para seleccionar. Arrastra dentro para mover, Alt+arrastrar para duplicar, Ctrl+C/X/V.'}
+                    </p>
+                    {tool === 'magic-wand' && (
+                      <div className="slider-row">
+                        <div className="slider-label">
+                          <span>Tolerancia Varita Mágica</span>
+                          <strong>{wandTolerance}%</strong>
+                        </div>
+                        <input
+                          type="range"
+                          min={4}
+                          max={95}
+                          step={2}
+                          value={wandTolerance}
+                          onChange={(e) => setWandTolerance(Number(e.target.value))}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(tool === 'clone' || tool === 'blur-brush') && (
+                  <div className="section-block">
+                    <div className="section-title">
+                      <span>
+                        {tool === 'clone'
+                          ? 'Tampón de Clonar (Paint.NET)'
+                          : 'Pincel Suavizar / Difuminar'}
+                      </span>
+                    </div>
+                    <p className="action-card-sub" style={{ margin: 0 }}>
+                      {tool === 'clone'
+                        ? 'Mantén Alt + Clic izquierdo sobre la textura/arruga que quieres copiar, y luego pinta donde quieras clonarla suavemente.'
+                        : 'Pasa este pincel sobre costuras o bordes duros para difuminar y mezclar la textura sin perder color.'}
+                    </p>
+                  </div>
+                )}
+
                 {tool === 'decal' && (
                   <div className="section-block">
                     <div className="section-title">
@@ -2696,9 +2866,121 @@ export default function App() {
               </>
             )}
 
-            {/* TAB 5: BUILT-IN STREETWEAR STICKERS, LAYER FX & ANTI-THEFT EXPORT */}
+            {/* TAB 5: PAINT.NET ADJUSTMENTS, LAYER FX, STICKERS & MARKETING */}
             {leftTab === 'stickers' && (
               <>
+                <div className="section-block">
+                  <div className="section-title">
+                    <span>Ajustes y Filtros (Paint.NET)</span>
+                    <span className="ai-chip">
+                      {hasSelectionMask ? 'Solo Selección' : 'Capa Activa'}
+                    </span>
+                  </div>
+                  <p className="action-card-sub" style={{ margin: 0 }}>
+                    {hasSelectionMask
+                      ? 'Aplicando únicamente dentro de la zona seleccionada.'
+                      : 'Tip: selecciona una zona (M/Q/W) si quieres ajustar solo un detalle.'}
+                  </p>
+
+                  <div className="slider-row">
+                    <div className="slider-label">
+                      <span>Brillo</span>
+                      <strong>
+                        {fxBrightness > 0 ? `+${fxBrightness}` : fxBrightness}
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      value={fxBrightness}
+                      onChange={(e) => setFxBrightness(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="slider-row">
+                    <div className="slider-label">
+                      <span>Contraste</span>
+                      <strong>
+                        {fxContrast > 0 ? `+${fxContrast}` : fxContrast}
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      value={fxContrast}
+                      onChange={(e) => setFxContrast(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <button
+                    className="btn btn-primary"
+                    disabled={fxBrightness === 0 && fxContrast === 0}
+                    onClick={() => handleApplyPaintNetFx('bc')}
+                  >
+                    <span>Aplicar Brillo / Contraste</span>
+                  </button>
+
+                  <div className="slider-row" style={{ marginTop: 4 }}>
+                    <div className="slider-label">
+                      <span>Desenfoque Gaussiano</span>
+                      <strong>{fxBlurRadius}px</strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={8}
+                      value={fxBlurRadius}
+                      onChange={(e) => setFxBlurRadius(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="slider-row">
+                    <div className="slider-label">
+                      <span>Enfocar / Realzar Arrugas</span>
+                      <strong>{fxSharpenAmt}%</strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={15}
+                      max={100}
+                      step={5}
+                      value={fxSharpenAmt}
+                      onChange={(e) => setFxSharpenAmt(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="pill-grid-2">
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => handleApplyPaintNetFx('blur')}
+                    >
+                      Desenfocar
+                    </button>
+                    <button
+                      className="btn btn-amber"
+                      onClick={() => handleApplyPaintNetFx('sharpen')}
+                    >
+                      Enfocar
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => handleApplyPaintNetFx('autolevels')}
+                      title="Ajuste automático de niveles de luz y contraste"
+                    >
+                      Auto-Niveles
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => handleApplyPaintNetFx('smooth')}
+                      title="Suaviza bordes pixelados alrededor de la prenda"
+                    >
+                      Suavizar Bordes
+                    </button>
+                  </div>
+                </div>
+
                 <div className="section-block">
                   <div className="section-title">
                     <span>Stickers Vectoriales (1 Clic)</span>
@@ -2814,6 +3096,7 @@ export default function App() {
           brushSize={brushSize}
           brushOpacity={brushOpacity}
           brushStyle={brushStyle}
+          wandTolerance={wandTolerance}
           fillWholeFace={fillWholeFace}
           lockToFace={lockToFace}
           mirrorTorso={mirrorTorso}
@@ -2857,6 +3140,11 @@ export default function App() {
           }}
           onBeginStroke={() => pushUndoSnapshot()}
           onCanvasMutated={recompositeAll}
+          onNotify={showToast}
+          onSelectionMaskChange={(mask) => {
+            selectionMaskRef.current = mask;
+            setHasSelectionMask(Boolean(mask));
+          }}
           onToggleLockToFace={() => setLockToFace((v) => !v)}
           onToggleMirrorTorso={() => setMirrorTorso((v) => !v)}
           onToggleSyncLimbs={() => setSyncLimbs((v) => !v)}
