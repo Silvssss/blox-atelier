@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CharacterPoseMode } from './aiClothingEngine';
 import { rgbToHex } from './colorUtils';
 
 export type TextureMapChannel = 'albedo' | 'normal' | 'roughness' | 'alpha';
 export type TextureLayerBlend = 'source-over' | 'multiply' | 'overlay' | 'screen';
 export type MaterialRole = 'clothing' | 'body' | 'ignore';
+export type Model3DShadingMode = 'material_preview' | 'unlit' | 'solid';
 
 export interface Model3DTextureLayer {
   id: string;
@@ -35,11 +37,13 @@ export interface Model3DMaterialSlot {
   tintHex: string; // Blender Principled BSDF Base Color tint
   role: MaterialRole; // 'clothing' | 'body' | 'ignore'
   visible: boolean;
+  doubleSided: boolean;
 }
 
 export interface Scanned3DModelResult {
   fileName: string;
   format: 'glb' | 'gltf' | 'obj' | 'fbx';
+  shadingMode: Model3DShadingMode;
   frontDataUrl: string;
   backDataUrl: string;
   rightDataUrl: string;
@@ -64,14 +68,24 @@ interface InternalSlotRef {
   slot: Model3DMaterialSlot;
   meshes: THREE.Mesh[];
   materials: THREE.MeshStandardMaterial[];
+  isUnlitFlags: boolean[];
   originalMaps: Array<THREE.Texture | null>;
+  originalEmissiveMaps: Array<THREE.Texture | null>;
+  originalEmissives: THREE.Color[];
+  originalEmissiveIntensities: number[];
+  originalNormalMaps: Array<THREE.Texture | null>;
+  originalRoughnessMaps: Array<THREE.Texture | null>;
+  originalMetalnessMaps: Array<THREE.Texture | null>;
+  originalAlphaMaps: Array<THREE.Texture | null>;
   originalColors: THREE.Color[];
+  originalSides: THREE.Side[];
   generatedTextures: THREE.Texture[];
 }
 
 export interface Loaded3DModelSession {
   fileName: string;
   format: 'glb' | 'gltf' | 'obj' | 'fbx';
+  shadingMode: Model3DShadingMode;
   root: THREE.Object3D;
   normSize: THREE.Vector3;
   detectedPose: CharacterPoseMode;
@@ -82,11 +96,13 @@ export interface Loaded3DModelSession {
 }
 
 /**
- * SINGLETON reusable offscreen WebGLRenderer!
- * Prevents creating a new WebGL context on every texture edit — completely fixes the bug
- * where the main 3D Avatar Preview went blank/black after hitting Electron's WebGL context limit!
+ * SINGLETON reusable offscreen WebGLRenderer + Blender-style Studio HDRI Environment (RoomEnvironment)!
+ * 1) Prevents exhausting Electron's WebGL context limit (fixes black 3D Avatar viewport).
+ * 2) Provides an automatic 360° Studio IBL environment just like Blender's "Material Preview" (Z -> 2),
+ *    so metallic/PBR GLB materials show their true vibrant colors instead of turning black & white!
  */
 let sharedOffscreenRenderer: THREE.WebGLRenderer | null = null;
+let sharedStudioEnvTex: THREE.Texture | null = null;
 const RENDER_W = 512;
 const RENDER_H = 640;
 
@@ -102,13 +118,29 @@ function getSharedOffscreenRenderer(): THREE.WebGLRenderer {
     sharedOffscreenRenderer.setPixelRatio(1);
     sharedOffscreenRenderer.setClearColor(0x000000, 0);
     sharedOffscreenRenderer.outputColorSpace = THREE.SRGBColorSpace;
+    sharedOffscreenRenderer.toneMapping = THREE.NoToneMapping;
   }
   return sharedOffscreenRenderer;
 }
 
+function getSharedStudioEnv(renderer: THREE.WebGLRenderer): THREE.Texture {
+  if (!sharedStudioEnvTex) {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    sharedStudioEnvTex = pmrem.fromScene(roomEnv, 0.04).texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+  }
+  return sharedStudioEnvTex;
+}
+
 function classifyMaterialRole(slotName: string, meshNames: string[]): MaterialRole {
   const txt = `${slotName} ${meshNames.join(' ')}`.toLowerCase();
-  if (/(eye|iris|pupil|cornea|lash|brow|teeth|tooth|tongue|mouth|tear|blush|hair|whisker|eyeball)/.test(txt)) {
+  if (
+    /(eye|iris|pupil|cornea|lash|brow|teeth|tooth|tongue|mouth|tear|blush|hair|whisker|eyeball|outline|lineart|silhouette|ink|stroke)/.test(
+      txt
+    )
+  ) {
     return 'ignore';
   }
   if (
@@ -123,9 +155,10 @@ function classifyMaterialRole(slotName: string, meshNames: string[]): MaterialRo
 
 function sampleMaterialHex(mat: THREE.Material): string | null {
   const anyMat = mat as any;
-  if (anyMat.map && anyMat.map.image) {
+  const colorTex = anyMat.map || anyMat.emissiveMap;
+  if (colorTex && colorTex.image) {
     try {
-      const img = anyMat.map.image;
+      const img = colorTex.image;
       const c = document.createElement('canvas');
       c.width = 24;
       c.height = 24;
@@ -172,24 +205,135 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
 
 /**
  * Renders Full Character views (4 sides + 3/4), plus separate Clothing-Only and Body-Only passes
- * using the singleton offscreen WebGLRenderer!
+ * using the singleton offscreen WebGLRenderer + Blender Material Preview Studio Environment!
  */
 function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResult {
   const renderer = getSharedOffscreenRenderer();
   const scene = new THREE.Scene();
+
+  // Enable Blender-style Material Preview Studio HDRI IBL!
+  if (session.shadingMode === 'material_preview') {
+    scene.environment = getSharedStudioEnv(renderer);
+    scene.environmentIntensity = 0.85;
+  } else {
+    scene.environment = null;
+  }
+
   scene.add(session.root);
 
-  // Even 360° flat studio lighting (no harsh dark side shadows that corrupt clothing colors)
-  scene.add(new THREE.AmbientLight(0xffffff, 1.5));
-  const frontLight = new THREE.DirectionalLight(0xffffff, 0.62);
+  // Even 360° studio lighting (soft clay shading in solid, vibrant true colors in material_preview)
+  scene.add(
+    new THREE.AmbientLight(
+      0xffffff,
+      session.shadingMode === 'solid' ? 0.72 : 1.05
+    )
+  );
+  const frontLight = new THREE.DirectionalLight(
+    0xffffff,
+    session.shadingMode === 'solid' ? 0.95 : 0.55
+  );
   frontLight.position.set(2, 4, 6);
-  const backLight = new THREE.DirectionalLight(0xffffff, 0.62);
+  const backLight = new THREE.DirectionalLight(
+    0xffffff,
+    session.shadingMode === 'solid' ? 0.65 : 0.55
+  );
   backLight.position.set(-2, 4, -6);
-  const sideLightA = new THREE.DirectionalLight(0xf8fafc, 0.42);
+  const sideLightA = new THREE.DirectionalLight(0xf8fafc, 0.36);
   sideLightA.position.set(6, 1, 0);
-  const sideLightB = new THREE.DirectionalLight(0xf8fafc, 0.42);
+  const sideLightB = new THREE.DirectionalLight(0xf8fafc, 0.36);
   sideLightB.position.set(-6, 1, 0);
   scene.add(frontLight, backLight, sideLightA, sideLightB);
+
+  // Temporary material swap for Unlit (Pure Flat Texture Color) or Solid (Blender Clay) modes,
+  // and also for KHR_materials_unlit meshes in Material Preview so toon/Sketchfab colors are 100% faithful!
+  const swappedMeshes: Array<{
+    mesh: THREE.Mesh;
+    originalMaterial: THREE.Material | THREE.Material[];
+    tempMaterials: THREE.Material[];
+  }> = [];
+
+  const buildTempRenderMaterial = (
+    std: THREE.MeshStandardMaterial,
+    isUnlitMesh: boolean,
+    mode: Model3DShadingMode
+  ): THREE.Material | null => {
+    if (mode === 'solid') {
+      return new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#b8c0cc'),
+        roughness: 0.72,
+        metalness: 0.05,
+        side: std.side,
+        visible: std.visible,
+      });
+    }
+    if (mode === 'unlit' || isUnlitMesh) {
+      // Exact pure color texture without directional shadows or metallic darkening!
+      const colorMap = std.map || std.emissiveMap || null;
+      const baseCol =
+        !std.map && std.emissiveMap && std.color.r + std.color.g + std.color.b < 0.05
+          ? std.emissive.clone()
+          : std.color.clone();
+      return new THREE.MeshBasicMaterial({
+        color: baseCol,
+        map: colorMap,
+        alphaMap: std.alphaMap,
+        transparent: std.transparent,
+        alphaTest: std.alphaTest,
+        vertexColors: std.vertexColors,
+        side: std.side,
+        visible: std.visible,
+      });
+    }
+    return null;
+  };
+
+  // Map each MeshStandardMaterial -> its active render material so visibility toggles sync cleanly
+  const activeRenderMatMap = new Map<THREE.MeshStandardMaterial, THREE.Material>();
+
+  const visitedMeshes = new Set<THREE.Mesh>();
+  for (const ref of session.slotRefs) {
+    ref.meshes.forEach((mesh) => {
+      if (visitedMeshes.has(mesh)) return;
+      visitedMeshes.add(mesh);
+      const orig = mesh.material;
+      const origArr = Array.isArray(orig) ? orig : [orig];
+      let needsSwap = false;
+      const tempArr: THREE.Material[] = [];
+      const createdTemps: THREE.Material[] = [];
+
+      origArr.forEach((m) => {
+        const std = m as THREE.MeshStandardMaterial;
+        // Look up isUnlit flag across slots
+        let isUnlitMesh = false;
+        for (const r of session.slotRefs) {
+          const idx = r.materials.indexOf(std);
+          if (idx !== -1) {
+            isUnlitMesh = r.isUnlitFlags[idx];
+            break;
+          }
+        }
+        const temp = buildTempRenderMaterial(std, isUnlitMesh, session.shadingMode);
+        if (temp) {
+          needsSwap = true;
+          tempArr.push(temp);
+          createdTemps.push(temp);
+          activeRenderMatMap.set(std, temp);
+        } else {
+          tempArr.push(std);
+          activeRenderMatMap.set(std, std);
+        }
+      });
+
+      if (needsSwap) {
+        swappedMeshes.push({
+          mesh,
+          originalMaterial: orig,
+          tempMaterials: createdTemps,
+        });
+        mesh.material = Array.isArray(orig) ? tempArr : tempArr[0];
+      }
+    });
+  }
 
   const halfH = Math.max(
     session.normSize.y * 0.56,
@@ -219,6 +363,8 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
           : ref.slot.role === 'body');
       ref.materials.forEach((m) => {
         m.visible = show;
+        const active = activeRenderMatMap.get(m);
+        if (active) active.visible = show;
       });
     }
   };
@@ -258,8 +404,12 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
     bodyFrontDataUrl = captureFrom(0, 0, 8);
   }
 
-  // Restore user visibility
+  // Restore original materials & user visibility and dispose temporary override materials
   applyRoleVisibility('all');
+  for (const sw of swappedMeshes) {
+    sw.mesh.material = sw.originalMaterial;
+    sw.tempMaterials.forEach((tm) => tm.dispose());
+  }
   scene.remove(session.root);
 
   const materialColors: Array<{ name: string; hex: string; role: MaterialRole }> = [];
@@ -272,6 +422,7 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
   return {
     fileName: session.fileName,
     format: session.format,
+    shadingMode: session.shadingMode,
     frontDataUrl,
     backDataUrl,
     rightDataUrl,
@@ -293,7 +444,8 @@ function captureSessionViews(session: Loaded3DModelSession): Scanned3DModelResul
 
 /**
  * Loads a 3D character model (.glb, .gltf, .obj, .fbx) into a persistent Blender-like session
- * with ordered Material Slots (Body / Clothing / Ignore), UV0/UV1 inspection, and live texture layering.
+ * with ordered Material Slots (Body / Clothing / Ignore), full glTF PBR + Material Preview IBL,
+ * preserved Backface Culling (for cartoon outlines), UV0/UV1 inspection, and live texture layering.
  */
 export async function load3DModelSession(file: File): Promise<{
   session: Loaded3DModelSession;
@@ -350,18 +502,59 @@ export async function load3DModelSession(file: File): Promise<{
           `Material_${slotMap.size + 1}`;
         if (rawMat?.name && rawMat.name.trim()) meshNamesSet.add(rawMat.name.trim());
 
+        const isUnlit = Boolean(anyM?.isMeshBasicMaterial);
+        const origMap: THREE.Texture | null = anyM?.map || null;
+        const origEmissiveMap: THREE.Texture | null = anyM?.emissiveMap || null;
+        if (origMap) origMap.colorSpace = THREE.SRGBColorSpace;
+        if (origEmissiveMap) origEmissiveMap.colorSpace = THREE.SRGBColorSpace;
+
+        const origMetalnessMap: THREE.Texture | null = anyM?.metalnessMap || null;
+        const origRoughnessMap: THREE.Texture | null = anyM?.roughnessMap || null;
+        const origNormalMap: THREE.Texture | null = anyM?.normalMap || null;
+        const origAlphaMap: THREE.Texture | null = anyM?.alphaMap || null;
+        const origAoMap: THREE.Texture | null = anyM?.aoMap || null;
+
+        // CRITICAL GLTF 2.0 FIX:
+        // GLTFLoader sets metalness=1.0 when a metallicRoughnessTexture exists, relying on metalnessMap!
+        // Preserving metalnessMap fixes materials turning black/grayscale.
+        // If metalnessMap is absent but an exporter left metalness >= 0.85, clamp it to avoid black chrome.
+        let safeMetalness =
+          typeof anyM?.metalness === 'number' ? anyM.metalness : 0.05;
+        if (!origMetalnessMap && safeMetalness >= 0.85) {
+          safeMetalness = 0.12;
+        }
+        const safeRoughness =
+          typeof anyM?.roughness === 'number' ? anyM.roughness : 0.72;
+
+        // CRITICAL BLENDER SOLIDIFY OUTLINE FIX:
+        // Respect glTF Backface Culling (FrontSide / BackSide / DoubleSide) instead of blindly
+        // forcing DoubleSide — otherwise Blender cartoon outline shells render solid black over the face/body!
+        const preservedSide: THREE.Side =
+          ext === 'glb' || ext === 'gltf'
+            ? typeof anyM?.side === 'number'
+              ? (anyM.side as THREE.Side)
+              : THREE.FrontSide
+            : THREE.DoubleSide;
+
         const std = new THREE.MeshStandardMaterial({
           name: slotName,
-          color: anyM?.color ? anyM.color.clone() : new THREE.Color('#cbd5e1'),
-          map: anyM?.map || null,
-          normalMap: anyM?.normalMap || null,
-          roughnessMap: anyM?.roughnessMap || null,
-          alphaMap: anyM?.alphaMap || null,
-          roughness: typeof anyM?.roughness === 'number' ? anyM.roughness : 0.72,
-          metalness: typeof anyM?.metalness === 'number' ? anyM.metalness : 0.06,
-          transparent: Boolean(anyM?.transparent || anyM?.alphaMap),
-          alphaTest: anyM?.alphaTest || 0,
-          side: THREE.DoubleSide,
+          color: anyM?.color ? anyM.color.clone() : new THREE.Color('#ffffff'),
+          map: origMap,
+          emissive: anyM?.emissive ? anyM.emissive.clone() : new THREE.Color(0x000000),
+          emissiveMap: origEmissiveMap,
+          emissiveIntensity:
+            typeof anyM?.emissiveIntensity === 'number' ? anyM.emissiveIntensity : 1.0,
+          normalMap: origNormalMap,
+          roughnessMap: origRoughnessMap,
+          metalnessMap: origMetalnessMap,
+          aoMap: origAoMap,
+          alphaMap: origAlphaMap,
+          roughness: isUnlit ? 1.0 : safeRoughness,
+          metalness: isUnlit ? 0.0 : safeMetalness,
+          vertexColors: Boolean(anyM?.vertexColors && mesh.geometry?.attributes?.color),
+          transparent: Boolean(anyM?.transparent || origAlphaMap),
+          alphaTest: typeof anyM?.alphaTest === 'number' ? anyM.alphaTest : 0,
+          side: preservedSide,
         });
 
         const slotKey = slotName.toLowerCase();
@@ -376,17 +569,27 @@ export async function load3DModelSession(file: File): Promise<{
               name: slotName,
               meshNames: [],
               meshCount: 0,
-              hasEmbeddedTexture: Boolean(std.map),
+              hasEmbeddedTexture: Boolean(std.map || std.emissiveMap),
               hasUV1,
               baseColorHex: baseHex,
               tintHex: '#ffffff',
               role: classifyMaterialRole(slotName, mesh.name ? [mesh.name] : []),
               visible: true,
+              doubleSided: preservedSide === THREE.DoubleSide,
             },
             meshes: [],
             materials: [],
+            isUnlitFlags: [],
             originalMaps: [],
+            originalEmissiveMaps: [],
+            originalEmissives: [],
+            originalEmissiveIntensities: [],
+            originalNormalMaps: [],
+            originalRoughnessMaps: [],
+            originalMetalnessMaps: [],
+            originalAlphaMaps: [],
             originalColors: [],
+            originalSides: [],
             generatedTextures: [],
           };
           slotMap.set(slotKey, entry);
@@ -396,12 +599,21 @@ export async function load3DModelSession(file: File): Promise<{
           entry.slot.meshNames.push(mesh.name);
         }
         if (hasUV1) entry.slot.hasUV1 = true;
-        if (std.map) entry.slot.hasEmbeddedTexture = true;
+        if (std.map || std.emissiveMap) entry.slot.hasEmbeddedTexture = true;
         entry.slot.role = classifyMaterialRole(entry.slot.name, entry.slot.meshNames);
         entry.meshes.push(mesh);
         entry.materials.push(std);
-        entry.originalMaps.push(std.map || null);
+        entry.isUnlitFlags.push(isUnlit);
+        entry.originalMaps.push(origMap);
+        entry.originalEmissiveMaps.push(origEmissiveMap);
+        entry.originalEmissives.push(std.emissive.clone());
+        entry.originalEmissiveIntensities.push(std.emissiveIntensity);
+        entry.originalNormalMaps.push(origNormalMap);
+        entry.originalRoughnessMaps.push(origRoughnessMap);
+        entry.originalMetalnessMaps.push(origMetalnessMap);
+        entry.originalAlphaMaps.push(origAlphaMap);
         entry.originalColors.push(std.color.clone());
+        entry.originalSides.push(preservedSide);
         return std;
       });
 
@@ -448,6 +660,7 @@ export async function load3DModelSession(file: File): Promise<{
   const session: Loaded3DModelSession = {
     fileName: file.name,
     format: ext as 'glb' | 'gltf' | 'obj' | 'fbx',
+    shadingMode: 'material_preview',
     root,
     normSize,
     detectedPose,
@@ -475,24 +688,31 @@ export async function load3DModelSession(file: File): Promise<{
 }
 
 /**
- * Updates Blender-style Material Slot properties (role: body/clothing/ignore, Base Color tint, visibility)
- * and composites stacked Texture Layers onto each material slot, then re-captures all orthographic passes!
+ * Updates Blender-style Material Slot properties (role: body/clothing/ignore, Base Color tint, visibility, doubleSided)
+ * and Shading Mode (Material Preview / Unlit / Solid), composites stacked Texture Layers onto each material slot,
+ * and re-captures all orthographic passes!
  */
 export async function applyMaterialSlotsAndTextures(
   session: Loaded3DModelSession,
   slotOverrides: Record<
     string,
-    Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex'>>
+    Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex' | 'doubleSided'>>
   >,
-  layers: Model3DTextureLayer[]
+  layers: Model3DTextureLayer[],
+  shadingMode?: Model3DShadingMode
 ): Promise<Scanned3DModelResult> {
-  // 1. Apply slot role / visibility / tint overrides first
+  if (shadingMode) {
+    session.shadingMode = shadingMode;
+  }
+
+  // 1. Apply slot role / visibility / tint / doubleSided overrides first
   for (const ref of session.slotRefs) {
     const ov = slotOverrides[ref.slot.id];
     if (ov) {
       if (ov.role !== undefined) ref.slot.role = ov.role;
       if (ov.visible !== undefined) ref.slot.visible = ov.visible;
       if (ov.tintHex !== undefined) ref.slot.tintHex = ov.tintHex;
+      if (ov.doubleSided !== undefined) ref.slot.doubleSided = ov.doubleSided;
     }
   }
 
@@ -510,7 +730,7 @@ export async function applyMaterialSlotsAndTextures(
     })
   );
 
-  // 3. Composite per Material Slot (exact Blender Principled BSDF + Mix Color layer stack!)
+  // 3. Composite per Material Slot (preserving embedded GLB PBR maps!)
   for (const ref of session.slotRefs) {
     ref.generatedTextures.forEach((t) => t.dispose());
     ref.generatedTextures = [];
@@ -530,9 +750,8 @@ export async function applyMaterialSlotsAndTextures(
       comp.height = 1024;
       const cctx = comp.getContext('2d')!;
 
-      // Only draw original embedded map underneath if top albedo layer is semi-transparent or uses non-normal blend
       const firstAlbedo = albedoLayers[0];
-      const origTex = ref.originalMaps[0];
+      const origTex = ref.originalMaps[0] || ref.originalEmissiveMaps[0];
       if (
         origTex &&
         (origTex as any).image &&
@@ -594,8 +813,13 @@ export async function applyMaterialSlotsAndTextures(
       if (compositedAlbedoTex) {
         mat.map = compositedAlbedoTex;
         mat.color.copy(tintColor);
+        mat.emissiveMap = null;
+        mat.emissive.setHex(0x000000);
       } else {
         mat.map = ref.originalMaps[i];
+        mat.emissiveMap = ref.originalEmissiveMaps[i];
+        mat.emissive.copy(ref.originalEmissives[i]);
+        mat.emissiveIntensity = ref.originalEmissiveIntensities[i];
         if (ref.slot.tintHex && ref.slot.tintHex.toLowerCase() !== '#ffffff') {
           mat.color.copy(tintColor);
         } else {
@@ -603,13 +827,16 @@ export async function applyMaterialSlotsAndTextures(
         }
       }
 
-      mat.normalMap = normalTex;
-      mat.roughnessMap = roughTex;
-      mat.alphaMap = alphaTex;
+      // Preserve original GLB PBR maps if the user didn't override that specific channel!
+      mat.normalMap = normalTex || ref.originalNormalMaps[i];
+      mat.roughnessMap = roughTex || ref.originalRoughnessMaps[i];
+      mat.metalnessMap = ref.originalMetalnessMaps[i];
+      mat.alphaMap = alphaTex || ref.originalAlphaMaps[i];
       if (alphaTex) {
         mat.transparent = true;
         mat.alphaTest = 0.25;
       }
+      mat.side = ref.slot.doubleSided ? THREE.DoubleSide : ref.originalSides[i];
       mat.visible = ref.slot.visible;
       mat.needsUpdate = true;
     });

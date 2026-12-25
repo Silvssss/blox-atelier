@@ -54,6 +54,7 @@ import {
   Loaded3DModelSession,
   MaterialRole,
   Model3DMaterialSlot,
+  Model3DShadingMode,
   Model3DTextureLayer,
   Scanned3DModelResult,
   TextureLayerBlend,
@@ -202,8 +203,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [applying3DTextures, setApplying3DTextures] = useState(false);
   const [scanned3DInfo, setScanned3DInfo] = useState<Scanned3DModelResult | null>(null);
   const [selectedMaterialSlotId, setSelectedMaterialSlotId] = useState<string | null>(null);
+  const [shadingMode3D, setShadingMode3D] = useState<Model3DShadingMode>('material_preview');
   const [slotOverrides, setSlotOverrides] = useState<
-    Record<string, Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex'>>>
+    Record<
+      string,
+      Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex' | 'doubleSided'>>
+    >
   >({});
   const [modelTextureLayers, setModelTextureLayers] = useState<Model3DTextureLayer[]>([]);
   const [outfitBlueprint, setOutfitBlueprint] = useState<DetectedOutfitBlueprint | null>(null);
@@ -524,12 +529,14 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const recomposite3DMaterialState = async (
     nextOverrides: Record<
       string,
-      Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex'>>
+      Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex' | 'doubleSided'>>
     >,
-    nextLayers: Model3DTextureLayer[]
+    nextLayers: Model3DTextureLayer[],
+    nextShadingMode: Model3DShadingMode = shadingMode3D
   ) => {
     setSlotOverrides(nextOverrides);
     setModelTextureLayers(nextLayers);
+    setShadingMode3D(nextShadingMode);
     const session = modelSessionRef.current;
     if (!session) return;
     setApplying3DTextures(true);
@@ -538,7 +545,8 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const updatedScan = await applyMaterialSlotsAndTextures(
         session,
         nextOverrides,
-        nextLayers
+        nextLayers,
+        nextShadingMode
       );
       await applyScannedResultToStudio(updatedScan, false);
     } catch (err: any) {
@@ -550,13 +558,17 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
   const handleUpdateMaterialSlot = (
     slotId: string,
-    patch: Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex'>>
+    patch: Partial<Pick<Model3DMaterialSlot, 'role' | 'visible' | 'tintHex' | 'doubleSided'>>
   ) => {
     const nextOverrides = {
       ...slotOverrides,
       [slotId]: { ...(slotOverrides[slotId] || {}), ...patch },
     };
-    void recomposite3DMaterialState(nextOverrides, modelTextureLayers);
+    void recomposite3DMaterialState(nextOverrides, modelTextureLayers, shadingMode3D);
+  };
+
+  const handleChange3DShadingMode = (mode: Model3DShadingMode) => {
+    void recomposite3DMaterialState(slotOverrides, modelTextureLayers, mode);
   };
 
   const handleAdd3DTextureLayers = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -652,6 +664,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       modelSessionRef.current = null;
       setModelTextureLayers([]);
       setSlotOverrides({});
+      setShadingMode3D('material_preview');
       setClothesFrontImg(null);
       setClothesBackImg(null);
 
@@ -1535,8 +1548,29 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 </span>
               </div>
 
+              {/* Blender Viewport Shading Switcher (Z -> Material Preview / Unlit / Solid) */}
+              <div className="segmented-sm" title="Modo de sombreado 3D (igual al menú Z de Blender)">
+                {(
+                  [
+                    ['material_preview', 'Material Preview'],
+                    ['unlit', 'Color Puro'],
+                    ['solid', 'Sólido'],
+                  ] as Array<[Model3DShadingMode, string]>
+                ).map(([mId, mLbl]) => (
+                  <button
+                    key={mId}
+                    type="button"
+                    className={shadingMode3D === mId ? 'active' : ''}
+                    disabled={applying3DTextures}
+                    onClick={() => handleChange3DShadingMode(mId)}
+                  >
+                    {mLbl}
+                  </button>
+                ))}
+              </div>
+
               <p className="action-card-sub" style={{ margin: 0 }}>
-                Selecciona cada material en orden (<strong>Cuerpo</strong> y <strong>Ropa</strong>), asígnale su textura o color base, y activa <strong>Flip Y</strong> si se ve invertida.
+                Selecciona cada material en orden (<strong>Cuerpo</strong> y <strong>Ropa</strong>), asígnale su textura o color base, y usa <strong>Color Puro</strong> para proyectar sin sombras 3D.
               </p>
 
               {/* Ordered Blender Material Slots List (1. Body, 2. Clothing, 3. Ignore) */}
@@ -1616,25 +1650,42 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                       <span className="blender-shader-title">
                         Shader: <strong>{activeSlot.name}</strong>
                       </span>
-                      <label
-                        className="blender-tint-pick"
-                        title="Color Base (Principled BSDF Tint)"
-                      >
-                        <input
-                          type="color"
-                          value={activeSlot.tintHex || '#ffffff'}
-                          onChange={(e) =>
-                            handleUpdateMaterialSlot(activeSlot.id, {
-                              tintHex: e.target.value,
-                            })
-                          }
-                        />
-                        <span
-                          className="blender-slot-dot"
-                          style={{ backgroundColor: activeSlot.tintHex || '#ffffff' }}
-                        />
-                        <span>Color Base</span>
-                      </label>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <label
+                          className="tex3d-flipy"
+                          title="Doble cara (desactívalo si el modelo tiene contornos Solidify/anime para respetar Backface Culling)"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(activeSlot.doubleSided)}
+                            onChange={(e) =>
+                              handleUpdateMaterialSlot(activeSlot.id, {
+                                doubleSided: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>2 Caras</span>
+                        </label>
+                        <label
+                          className="blender-tint-pick"
+                          title="Color Base (Principled BSDF Tint)"
+                        >
+                          <input
+                            type="color"
+                            value={activeSlot.tintHex || '#ffffff'}
+                            onChange={(e) =>
+                              handleUpdateMaterialSlot(activeSlot.id, {
+                                tintHex: e.target.value,
+                              })
+                            }
+                          />
+                          <span
+                            className="blender-slot-dot"
+                            style={{ backgroundColor: activeSlot.tintHex || '#ffffff' }}
+                          />
+                          <span>Color Base</span>
+                        </label>
+                      </div>
                     </div>
 
                     {/* Material Role Selector: Cuerpo | Ropa | Ignorar */}

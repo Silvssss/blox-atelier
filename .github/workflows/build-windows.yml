@@ -40,23 +40,20 @@ jobs:
       - name: Publish GitHub Release with downloadable .exe
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.8.0
-          name: BloxAtelier Studio v1.8.0 — Materiales 3D estilo Blender + Adaptador R6 Limpio + Servidor MCP Local (.exe)
+          tag_name: v1.8.1
+          name: BloxAtelier Studio v1.8.1 — Material Preview Real estilo Blender (Fix GLB en Blanco y Negro) (.exe)
           body: |
-            ## BloxAtelier Studio v1.8.0 (Aplicación Nativa para PC)
+            ## BloxAtelier Studio v1.8.1 (Aplicación Nativa para PC)
 
             Descarga directa sin instalar Node.js ni consola:
             - **`BloxAtelier-Studio-Portable.exe`** — Solo doble clic y úsala al instante.
-            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo (incluye el servidor MCP listo en `resources/mcp/blox-atelier-mcp.cjs`).
+            - **`BloxAtelier-Studio-Setup.exe`** — Instalador completo de Windows con acceso directo (incluye el servidor MCP en `resources/mcp/blox-atelier-mcp.cjs`).
 
-            ### Novedades de v1.8.0
-            - **Materiales 3D Ordenados (Estilo Blender Properties)**: los modelos `.GLB`, `.GLTF`, `.OBJ` y `.FBX` ahora muestran una lista ordenada de **Slots de Material** (`1. Cuerpo`, `2. Ropa`, etc.) con vista de **Shader** por material:
-              - Asigna el rol exacto de cada material (**Cuerpo / Piel**, **Ropa** o **Ignorar**), cambia su **Color Base (Tint)**, ocúltalo con el ojo (`👁`) y añade capas de textura independientes por material con **Flip Y**, **Flip X** y cambio **UV0 / UV1**.
-            - **Corrección Crítica de Vista 3D en Negro (WebGL)**: se reemplazaron los renderizadores temporales por un motor WebGL compartido reutilizable para que el **Avatar 3D de la derecha** nunca pierda su contexto ni se ponga negro al editar texturas 3D.
-            - **Adaptación 3D → 2D R6 Mucho Más Limpia (Pase «Solo Ropa»)**:
-              - Nuevo pase automático **Solo Ropa** (ocultando mallas de cuerpo/piel al proyectar) + pestaña de vista previa **Solo Ropa** y detección del color de piel desde el pase **Solo Cuerpo**.
-              - Eliminadas las cajas grises en `ARRIBA` / `ABAJO` / `ARR` en hombros y abdomen descubiertos + sombreado cilíndrico, pliegues de tela y encajes vectoriales mejorados en el sintetizador R6 limpio.
-            - **Servidor MCP Local Integrado (`blox-atelier-mcp.cjs`)**: nuevo botón **MCP** en la barra superior con configuración JSON de 1 clic para conectar **Antigravity Desktop**, **Claude Desktop** o **Cursor** directamente a tu ventana de BloxAtelier Studio (`127.0.0.1:47821`), ver tus previews 2D/3D en vivo y diseñar o perfeccionar ropa 2D de Roblox de forma asistida.
+            ### Correcciones críticas de v1.8.1 (Fix GLB en blanco y negro / oscuro)
+            - **Entorno HDRI `Material Preview` estilo Blender automático (`RoomEnvironment`)**: ahora los modelos `.GLB` / `.GLTF` de Sketchfab y Blender se muestran inmediatamente a todo color igual que al pulsar `Z → Material Preview` en Blender (sin tener que activar nada extra).
+            - **Conservación real de `metalnessMap`, `emissiveMap`, `vertexColors` y `KHR_materials_unlit`**: corregido el bug de glTF 2.0 donde los modelos con mapa metálico/rugosidad o materiales *Unlit* perdían su color real y se veían oscuros o en blanco y negro.
+            - **Respeto de *Backface Culling* (contornos estilo anime/Solidify)**: se dejó de forzar `DoubleSide` sobre todos los materiales de `.GLB`, evitando que las mallas de contorno invertido cubrieran de negro el rostro y torso del personaje (y con opción manual `2 Caras` por material en el Shader).
+            - **Selector de sombreado 3D estilo Blender (`Material Preview` | `Color Puro` | `Sólido`)**: cambia al instante entre vista PBR realista, **Color Puro (Sin Sombras)** para proyectar texturas R6 sin sombras oscuras, y **Sólido** estilo arcilla de Blender.
           files: |
             release/BloxAtelier-Studio-Portable.exe
             release/BloxAtelier-Studio-Setup.exe
