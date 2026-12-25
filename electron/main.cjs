@@ -215,6 +215,11 @@ function createWindow() {
           click: () => sendAction('export-png'),
         },
         {
+          label: 'Exportar a Paint.NET (.pdn) en varias mallas...',
+          accelerator: 'CmdOrCtrl+Shift+P',
+          click: () => sendAction('export-pdn'),
+        },
+        {
           label: 'Exportar Pack Completo (Camisa + Pantalón + Promo)...',
           accelerator: 'CmdOrCtrl+Shift+B',
           click: () => sendAction('export-bundle'),
@@ -265,9 +270,21 @@ ipcMain.handle('desktop:save-png', async (_event, { defaultName, base64Data }) =
   return { ok: true, filePath };
 });
 
+ipcMain.handle('desktop:save-pdn', async (_event, { defaultName, base64Data }) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Exportar a Paint.NET (.pdn) con varias mallas',
+    defaultPath: defaultName || 'roblox-ropa-mallas.pdn',
+    filters: [{ name: 'Documento Paint.NET (.pdn)', extensions: ['pdn'] }],
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  const buffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ''), 'base64');
+  fs.writeFileSync(filePath, buffer);
+  return { ok: true, filePath };
+});
+
 ipcMain.handle('desktop:save-bundle', async (_event, { files }) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Elegir carpeta para guardar el Pack Completo del Outfit',
+    title: 'Elegir carpeta para guardar los archivos exportados',
     properties: ['openDirectory', 'createDirectory'],
   });
   if (canceled || !filePaths.length) return { ok: false, canceled: true };
@@ -275,7 +292,7 @@ ipcMain.handle('desktop:save-bundle', async (_event, { files }) => {
   let count = 0;
   for (const item of files) {
     const dest = path.join(folderPath, item.name);
-    const buf = Buffer.from(item.base64Data.replace(/^data:image\/png;base64,/, ''), 'base64');
+    const buf = Buffer.from(item.base64Data.replace(/^data:[^;]+;base64,/, ''), 'base64');
     fs.writeFileSync(dest, buf);
     count++;
   }

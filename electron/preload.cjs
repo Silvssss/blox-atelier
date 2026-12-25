@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   platform: process.platform,
   savePNG: (defaultName, base64Data) =>
     ipcRenderer.invoke('desktop:save-png', { defaultName, base64Data }),
+  savePDN: (defaultName, base64Data) =>
+    ipcRenderer.invoke('desktop:save-pdn', { defaultName, base64Data }),
   saveBundle: (files) =>
     ipcRenderer.invoke('desktop:save-bundle', { files }),
   saveProject: (defaultName, jsonString) =>

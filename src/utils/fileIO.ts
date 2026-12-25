@@ -44,19 +44,44 @@ export async function exportDataUrlPNG(
   return filename;
 }
 
+export async function exportBinaryPDN(
+  filename: string,
+  bytes: Uint8Array,
+  base64Data: string
+): Promise<string> {
+  if (window.desktopAPI?.isDesktop && window.desktopAPI.savePDN) {
+    const res = await window.desktopAPI.savePDN(filename, base64Data);
+    if (res.canceled) return 'canceled';
+    return res.filePath || filename;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: 'application/octet-stream' });
+  triggerBrowserDownload(filename, blob);
+  return filename;
+}
+
 export async function exportOutfitBundle(
-  files: Array<{ name: string; base64Data: string }>
+  files: Array<{ name: string; base64Data: string; bytes?: Uint8Array }>
 ): Promise<{ ok: boolean; canceled?: boolean; label?: string }> {
   if (window.desktopAPI?.isDesktop && window.desktopAPI.saveBundle) {
-    const res = await window.desktopAPI.saveBundle(files);
+    const res = await window.desktopAPI.saveBundle(
+      files.map((f) => ({ name: f.name, base64Data: f.base64Data }))
+    );
     if (res.canceled) return { ok: false, canceled: true };
     return { ok: true, label: res.folderPath || `${res.count} archivos` };
   }
-  // Browser fallback: download each PNG cleanly
+  // Browser fallback: download each file cleanly
   for (const f of files) {
-    triggerBrowserDownload(f.name, f.base64Data);
+    if (f.bytes) {
+      const copy = new Uint8Array(f.bytes.byteLength);
+      copy.set(f.bytes);
+      triggerBrowserDownload(f.name, new Blob([copy], { type: 'application/octet-stream' }));
+    } else {
+      triggerBrowserDownload(f.name, f.base64Data);
+    }
   }
-  return { ok: true, label: `${files.length} archivos PNG` };
+  return { ok: true, label: `${files.length} archivos` };
 }
 
 function serializeLayers(layers: Layer[]): SerializedLayer[] {

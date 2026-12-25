@@ -159,6 +159,10 @@ export interface DesktopAPI {
     defaultName: string,
     base64Data: string
   ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string }>;
+  savePDN?: (
+    defaultName: string,
+    base64Data: string
+  ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string }>;
   saveBundle: (files: Array<{ name: string; base64Data: string }>) => Promise<{
     ok: boolean;
     canceled?: boolean;

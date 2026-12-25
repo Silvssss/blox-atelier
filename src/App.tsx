@@ -128,6 +128,7 @@ import {
   synthesizeCleanR6Outfit,
 } from './engine/outfitReconstructor';
 import {
+  exportBinaryPDN,
   exportCanvasPNG,
   exportDataUrlPNG,
   exportOutfitBundle,
@@ -135,6 +136,12 @@ import {
   saveBloxProject,
   serializeProjectJSON,
 } from './utils/fileIO';
+import {
+  buildPdnLayersForGarment,
+  exportGarmentToPdnBytes,
+  PdnExportSplitMode,
+  uint8ArrayToBase64,
+} from './engine/pdnExporter';
 
 type LeftTab = 'color' | 'ai' | 'tool' | 'generator' | 'details' | 'stickers';
 type RightTab = 'layers' | 'validator';
@@ -228,6 +235,14 @@ export default function App() {
   const [rightTab, setRightTab] = useState<RightTab>('layers');
   const [showPresetsModal, setShowPresetsModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
+  const [showPdnModal, setShowPdnModal] = useState(false);
+  const [pdnExportMode, setPdnExportMode] = useState<PdnExportSplitMode>('body_parts_per_layer');
+  const [pdnIncludeUvGuide, setPdnIncludeUvGuide] = useState(true);
+  const [pdnUvGuideVisible, setPdnUvGuideVisible] = useState(false);
+  const [pdnIncludeDeadSpaceMask, setPdnIncludeDeadSpaceMask] = useState(false);
+  const [pdnSkipEmptyMeshes, setPdnSkipEmptyMeshes] = useState(true);
+  const [pdnExportTarget, setPdnExportTarget] = useState<'current' | 'both'>('current');
+  const [exportingPdn, setExportingPdn] = useState(false);
   const [mcpInfo, setMcpInfo] = useState<{
     running: boolean;
     port: number;
@@ -516,6 +531,121 @@ export default function App() {
     }
   }, [projectName, shirtState, pantsState, showToast]);
 
+  const pdnPreviewSummary = useMemo(() => {
+    if (!showPdnModal) return [];
+    const targetState = garment === 'shirt' ? shirtState : pantsState;
+    return buildPdnLayersForGarment(
+      garment,
+      targetState.layers,
+      targetState.decals,
+      targetState.texts,
+      {
+        mode: pdnExportMode,
+        includeUvGuideLayer: pdnIncludeUvGuide,
+        uvGuideVisible: pdnUvGuideVisible,
+        includeDeadSpaceMaskLayer: pdnIncludeDeadSpaceMask,
+        skipEmptyMeshes: pdnSkipEmptyMeshes,
+      }
+    ).summary;
+  }, [
+    showPdnModal,
+    garment,
+    shirtState,
+    pantsState,
+    pdnExportMode,
+    pdnIncludeUvGuide,
+    pdnUvGuideVisible,
+    pdnIncludeDeadSpaceMask,
+    pdnSkipEmptyMeshes,
+  ]);
+
+  const handleExportPDN = useCallback(async () => {
+    if (exportingPdn) return;
+    setExportingPdn(true);
+    try {
+      const safeBase = projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'roblox_ropa';
+      const opts = {
+        mode: pdnExportMode,
+        includeUvGuideLayer: pdnIncludeUvGuide,
+        uvGuideVisible: pdnUvGuideVisible,
+        includeDeadSpaceMaskLayer: pdnIncludeDeadSpaceMask,
+        skipEmptyMeshes: pdnSkipEmptyMeshes,
+      };
+      const modeTag =
+        pdnExportMode === 'uv_faces_18'
+          ? '18mallas'
+          : pdnExportMode === 'body_parts_per_layer'
+          ? 'mallas_capas'
+          : pdnExportMode === 'body_parts_merged'
+          ? 'mallas'
+          : 'capas';
+
+      if (pdnExportTarget === 'both') {
+        const [shirtPdn, pantsPdn] = await Promise.all([
+          exportGarmentToPdnBytes('shirt', shirtState.layers, shirtState.decals, shirtState.texts, opts),
+          exportGarmentToPdnBytes('pants', pantsState.layers, pantsState.decals, pantsState.texts, opts),
+        ]);
+        const res = await exportOutfitBundle([
+          {
+            name: `${safeBase}_camisa_${modeTag}.pdn`,
+            base64Data: uint8ArrayToBase64(shirtPdn.bytes),
+            bytes: shirtPdn.bytes,
+          },
+          {
+            name: `${safeBase}_pantalon_${modeTag}.pdn`,
+            base64Data: uint8ArrayToBase64(pantsPdn.bytes),
+            bytes: pantsPdn.bytes,
+          },
+        ]);
+        if (res.ok) {
+          setShowPdnModal(false);
+          showToast(
+            `Exportados 2 archivos .pdn (${shirtPdn.layerCount} + ${pantsPdn.layerCount} capas/mallas) listos para Paint.NET`
+          );
+        }
+      } else {
+        const targetState = garment === 'shirt' ? shirtState : pantsState;
+        const result = await exportGarmentToPdnBytes(
+          garment,
+          targetState.layers,
+          targetState.decals,
+          targetState.texts,
+          opts
+        );
+        const filename = `${safeBase}_${garment === 'shirt' ? 'camisa' : 'pantalon'}_${modeTag}.pdn`;
+        const saved = await exportBinaryPDN(
+          filename,
+          result.bytes,
+          uint8ArrayToBase64(result.bytes)
+        );
+        if (saved !== 'canceled') {
+          setShowPdnModal(false);
+          showToast(
+            `Paint.NET .pdn exportado (${result.layerCount} capas/mallas · ${(result.bytes.length / 1024).toFixed(0)} KB)`
+          );
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error al exportar .pdn';
+      showToast(msg);
+    } finally {
+      setExportingPdn(false);
+    }
+  }, [
+    exportingPdn,
+    projectName,
+    pdnExportMode,
+    pdnIncludeUvGuide,
+    pdnUvGuideVisible,
+    pdnIncludeDeadSpaceMask,
+    pdnSkipEmptyMeshes,
+    pdnExportTarget,
+    garment,
+    shirtState,
+    pantsState,
+    showToast,
+  ]);
+
   const handleSaveProject = useCallback(async () => {
     const res = await saveBloxProject(projectName, shirtState, pantsState);
     if (res !== 'canceled') {
@@ -604,6 +734,7 @@ export default function App() {
         else if (action === 'save-project') handleSaveProject();
         else if (action === 'import-template') templateImportInputRef.current?.click();
         else if (action === 'export-png') handleExportPNG();
+        else if (action === 'export-pdn') setShowPdnModal(true);
         else if (action === 'export-bundle') handleExportBundle();
         else if (action === 'export-watermark') handleExportWatermarkPNG();
         else if (action === 'export-3d') handleExport3DSnapshot();
@@ -638,6 +769,11 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSaveProject();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setShowPdnModal(true);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
@@ -1995,6 +2131,15 @@ export default function App() {
           >
             <Package size={14} />
             <span>Pack</span>
+          </button>
+
+          <button
+            className="btn btn-pdn"
+            onClick={() => setShowPdnModal(true)}
+            title="Exportar a Paint.NET (.pdn) separado en varias mallas / capas editables (Ctrl+Shift+P)"
+          >
+            <LayersIcon size={14} />
+            <span>.PDN</span>
           </button>
 
           <button className="btn btn-primary" onClick={handleExportPNG}>
@@ -3626,6 +3771,207 @@ export default function App() {
                   camisa actual y perfeccionar el encaje y sombreado R6"</em>.
                 </li>
               </ol>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PAINT.NET (.PDN) MULTI-MESH EXPORT MODAL */}
+      {showPdnModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !exportingPdn && setShowPdnModal(false)}
+        >
+          <div
+            className="modal-box pdn-modal-box"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <LayersIcon size={16} className="accent-icon" />
+                <h2>Exportar a Paint.NET (.pdn) en Varias Mallas</h2>
+              </div>
+              <button
+                className="icon-btn-sm"
+                onClick={() => !exportingPdn && setShowPdnModal(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="modal-content">
+              <p className="action-card-sub" style={{ fontSize: 12, margin: 0 }}>
+                Genera un archivo <strong>.pdn nativo de Paint.NET</strong> (585×559 con compresión lossless) que conserva cada malla, capa, opacidad y modo de fusión listos para seguir editando en Paint.NET.
+              </p>
+
+              {/* Split Mode Cards */}
+              <div className="pdn-mode-grid">
+                <button
+                  type="button"
+                  className={`pdn-mode-card ${pdnExportMode === 'body_parts_per_layer' ? 'active' : ''}`}
+                  onClick={() => setPdnExportMode('body_parts_per_layer')}
+                >
+                  <div className="pdn-mode-title">
+                    <span>Mallas por Parte × Capa</span>
+                    <span className="pdn-badge rec">Recomendado</span>
+                  </div>
+                  <p>
+                    Divide cada capa (Cuerpo 3D, Ropa, Sombreado) en mallas separadas de <strong>Torso</strong>, <strong>Brazo/Pierna Der.</strong> e <strong>Izq.</strong>
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  className={`pdn-mode-card ${pdnExportMode === 'uv_faces_18' ? 'active' : ''}`}
+                  onClick={() => setPdnExportMode('uv_faces_18')}
+                >
+                  <div className="pdn-mode-title">
+                    <span>18 Mallas Individuales (Caras UV)</span>
+                    <span className="pdn-badge">18 capas</span>
+                  </div>
+                  <p>
+                    Cada cara del template Roblox (<strong>Frente, Espalda, Der, Izq, Arriba, Abajo</strong> de torso y extremidades) en su propia capa independiente.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  className={`pdn-mode-card ${pdnExportMode === 'body_parts_merged' ? 'active' : ''}`}
+                  onClick={() => setPdnExportMode('body_parts_merged')}
+                >
+                  <div className="pdn-mode-title">
+                    <span>3 Mallas Combinadas</span>
+                    <span className="pdn-badge">3 capas</span>
+                  </div>
+                  <p>
+                    Combina la prenda limpia y la separa en 3 mallas principales: <strong>Torso</strong>, <strong>Extremidad Der.</strong> y <strong>Extremidad Izq.</strong>
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  className={`pdn-mode-card ${pdnExportMode === 'project_layers' ? 'active' : ''}`}
+                  onClick={() => setPdnExportMode('project_layers')}
+                >
+                  <div className="pdn-mode-title">
+                    <span>Capas del Proyecto (Originales)</span>
+                    <span className="pdn-badge">{currentGarmentState.layers.length} capas</span>
+                  </div>
+                  <p>
+                    Exporta exactamente tus capas actuales (Cuerpo 3D, Ropa 2D, Rasgos, Sombreado) sin dividir las partes UV.
+                  </p>
+                </button>
+              </div>
+
+              {/* Options + Target */}
+              <div className="pdn-options-grid">
+                <div className="pdn-options-col">
+                  <label className="ai-check-row">
+                    <input
+                      type="checkbox"
+                      checked={pdnIncludeUvGuide}
+                      onChange={(e) => setPdnIncludeUvGuide(e.target.checked)}
+                    />
+                    <span>Incluir capa <strong>Malla UV Roblox 585×559 (Guía)</strong> arriba</span>
+                  </label>
+                  {pdnIncludeUvGuide && (
+                    <label className="ai-check-row" style={{ paddingLeft: 18 }}>
+                      <input
+                        type="checkbox"
+                        checked={pdnUvGuideVisible}
+                        onChange={(e) => setPdnUvGuideVisible(e.target.checked)}
+                      />
+                      <span>Dejar la Malla UV visible al abrir en Paint.NET</span>
+                    </label>
+                  )}
+                  <label className="ai-check-row">
+                    <input
+                      type="checkbox"
+                      checked={pdnIncludeDeadSpaceMask}
+                      onChange={(e) => setPdnIncludeDeadSpaceMask(e.target.checked)}
+                    />
+                    <span>Incluir capa <strong>Máscara de Zona Muerta</strong> (oculta por defecto)</span>
+                  </label>
+                  {pdnExportMode !== 'project_layers' && (
+                    <label className="ai-check-row">
+                      <input
+                        type="checkbox"
+                        checked={pdnSkipEmptyMeshes}
+                        onChange={(e) => setPdnSkipEmptyMeshes(e.target.checked)}
+                      />
+                      <span>Omitir mallas completamente vacías / transparentes</span>
+                    </label>
+                  )}
+                </div>
+
+                <div className="pdn-target-col">
+                  <div className="pdn-sub-label">¿Qué prendas exportar?</div>
+                  <div className="segmented" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`seg-btn ${pdnExportTarget === 'current' ? 'active' : ''}`}
+                      onClick={() => setPdnExportTarget('current')}
+                    >
+                      Solo {garment === 'shirt' ? 'Camisa' : 'Pantalón'} (.pdn)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${pdnExportTarget === 'both' ? 'active' : ''}`}
+                      onClick={() => setPdnExportTarget('both')}
+                    >
+                      Set Completo (2 .pdn)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Layer Preview List (top-to-bottom as shown in Paint.NET Layers panel) */}
+              <div className="pdn-preview-box">
+                <div className="pdn-preview-head">
+                  <span>
+                    Capas / Mallas dentro del .pdn ({garment === 'shirt' ? 'Camisa' : 'Pantalón'})
+                  </span>
+                  <strong>{pdnPreviewSummary.length} capas</strong>
+                </div>
+                <div className="pdn-preview-list">
+                  {[...pdnPreviewSummary].reverse().map((item, idx) => (
+                    <div key={`${item.name}-${idx}`} className="pdn-preview-row">
+                      <span className={`pdn-tag ${item.tag}`}>{item.tag.toUpperCase()}</span>
+                      <span className="pdn-layer-name">{item.name}</span>
+                      <span className="pdn-layer-meta">
+                        {item.blendMode} · {Math.round((item.opacity / 255) * 100)}%
+                        {!item.visible ? ' · Oculta' : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pdn-modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={exportingPdn}
+                  onClick={() => setShowPdnModal(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={exportingPdn}
+                  onClick={handleExportPDN}
+                >
+                  <Download size={14} />
+                  <span>
+                    {exportingPdn
+                      ? 'Generando .pdn...'
+                      : pdnExportTarget === 'both'
+                      ? 'Exportar Camisa + Pantalón (.pdn)'
+                      : `Exportar ${garment === 'shirt' ? 'Camisa' : 'Pantalón'} (.pdn)`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
